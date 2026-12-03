@@ -1,0 +1,10 @@
+[package]
+name = "petpal"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+petpal-core = { path = "../petpal-core" }
+petpal-win = { path = "../petpal-win" }
+png = { version = "0.17", default-features = false }

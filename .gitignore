@@ -1,0 +1,12 @@
+# Rust build artifacts
+/target
+**/*.rs.bk
+
+# Web Studio dependencies & build output
+studio/node_modules/
+studio/dist/
+
+# Local debug dumps & OS junk
+dawg_sheet.png
+.DS_Store
+Thumbs.db

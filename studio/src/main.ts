@@ -1,0 +1,846 @@
+import './style.css';
+import { DEFAULT_MODELS, matchPetWithByoAi, type AiProviderId } from './ai';
+import { rgbToHex, type RGB } from './color';
+import {
+  buildCustomSheetPetPal,
+  buildPetPalBytes,
+  buildTradingCardPng,
+  decodeRecipeFromHash,
+  encodeRecipeToHash,
+  rgbaToPngBytes,
+  triggerDownload,
+  tryExtractRecipeFromBytes,
+} from './export';
+import { extractPetPaletteFromCanvas, sampleMedian5x5 } from './photo';
+import { PreviewSandbox } from './preview';
+import { ATLAS_H, ATLAS_W, bakePet } from './rigs';
+import {
+  DEFAULT_RECIPE,
+  type AccessoryId,
+  type ActionKind,
+  type BakedPet,
+  type EarStyle,
+  type PatternId,
+  type PersonalityPreset,
+  type PetRecipe,
+  type SpeciesId,
+  type TailStyle,
+} from './types';
+
+type SampleRole = 'primaryHex' | 'secondaryHex' | 'markingHex' | 'eyeHex' | 'collarHex';
+
+let recipe: PetRecipe = {
+  ...DEFAULT_RECIPE,
+  ...(decodeRecipeFromHash(window.location.hash) ?? {}),
+};
+
+let baked: BakedPet = bakePet(recipe);
+let activePhoto: HTMLImageElement | null = null;
+let photoOffsetX = 0;
+let photoOffsetY = 0;
+let photoZoom = 1.0;
+let excludedBgColors: RGB[] = [];
+let activeSampleRole: SampleRole = 'primaryHex';
+let suggestedPatterns: PatternId[] = ['muzzle_paws', 'tuxedo', 'solid'];
+
+const app = document.querySelector<HTMLDivElement>('#app')!;
+app.innerHTML = `
+  <div class="shell">
+    <header class="topbar">
+      <div class="brand">
+        <h1>Pet Pals Studio</h1>
+        <span class="pill">100% OFFLINE · ZERO UPLOADS · $0 OPEN SOURCE</span>
+      </div>
+      <div class="seg-group">
+        <button class="seg-btn" id="btn-preset-mochi" title="Load Mochi (Black Fluffy Dawg)">Mochi Preset</button>
+        <button class="seg-btn" id="btn-preset-golden">Golden Pup</button>
+        <button class="seg-btn" id="btn-preset-tuxcat">Tuxedo Cat</button>
+        <button class="seg-btn" id="btn-preset-calico">Calico Cat</button>
+      </div>
+    </header>
+
+    <div class="grid">
+      <section class="left-col">
+        <!-- 1. Offline Photo Sampler -->
+        <div class="card">
+          <h2>
+            <span>1. Photo → Palette (Local Browser Only)</span>
+            <button class="seg-btn" id="btn-clear-photo" style="display:none">Clear</button>
+          </h2>
+          <input type="file" id="photo-input" accept="image/*" hidden />
+          <div class="photo-zone" id="photo-zone">
+            <div class="photo-placeholder" id="photo-placeholder">
+              <strong>Drop a photo of your pet here</strong>
+              <span>or click to pick an image · never leaves your device</span>
+            </div>
+            <canvas class="photo-canvas" id="photo-canvas" width="396" height="220" style="display:none"></canvas>
+          </div>
+          <div id="photo-controls" style="display:none">
+            <div class="photo-tools">
+              <button class="seg-btn" id="btn-reextract">Re-Extract</button>
+              <button class="seg-btn" id="btn-zoom-in">Zoom +</button>
+              <button class="seg-btn" id="btn-zoom-out">Zoom -</button>
+              <button class="seg-btn" id="btn-clear-ex">Reset BG Mask (<span id="ex-count">0</span>)</button>
+            </div>
+            <div class="photo-tools" id="role-chips">
+              <button class="role-chip active" data-role="primaryHex"><span class="swatch-dot" id="dot-primaryHex"></span>Main</button>
+              <button class="role-chip" data-role="secondaryHex"><span class="swatch-dot" id="dot-secondaryHex"></span>Second/Patch</button>
+              <button class="role-chip" data-role="markingHex"><span class="swatch-dot" id="dot-markingHex"></span>Dark/Marks</button>
+              <button class="role-chip" data-role="eyeHex"><span class="swatch-dot" id="dot-eyeHex"></span>Eyes</button>
+              <button class="role-chip" data-role="collarHex"><span class="swatch-dot" id="dot-collarHex"></span>Collar</button>
+            </div>
+            <div class="photo-tools" id="detected-swatches"></div>
+            <p class="hint"><b>Drag</b> photo to center your pet · <b>Click</b> photo or swatch to sample selected role · <b>Right-click</b> background to exclude.</p>
+            <div class="thumbs-row" id="pattern-thumbs"></div>
+          </div>
+        </div>
+
+        <!-- 2. Parametric Rig Controls -->
+        <div class="card">
+          <h2><span>2. Base Rig & Traits</span></h2>
+          <div class="field-row">
+            <div class="field">
+              <label for="inp-name">Pet Name</label>
+              <input id="inp-name" type="text" maxlength="24" />
+            </div>
+            <div class="field">
+              <label for="sel-personality">Personality</label>
+              <select id="sel-personality">
+                <option value="velcro">Velcro Buddy (Balanced)</option>
+                <option value="chill">Chill Loafer (Sleepy)</option>
+                <option value="gremlin">Chaotic Gremlin (Zoomies!)</option>
+              </select>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Species Base Rig</label>
+            <div class="seg-group" id="seg-species">
+              <button class="seg-btn" data-val="fluffy_dog">Fluffy Dog</button>
+              <button class="seg-btn" data-val="sleek_dog">Sleek Dog</button>
+              <button class="seg-btn" data-val="cat">Cat</button>
+            </div>
+          </div>
+
+          <div class="field-row">
+            <div class="field">
+              <label>Ears</label>
+              <div class="seg-group" id="seg-ears">
+                <button class="seg-btn" data-val="floppy">Floppy</button>
+                <button class="seg-btn" data-val="pointy">Pointy</button>
+                <button class="seg-btn" data-val="round">Round</button>
+              </div>
+            </div>
+            <div class="field">
+              <label>Tail</label>
+              <div class="seg-group" id="seg-tail">
+                <button class="seg-btn" data-val="curl">Curl</button>
+                <button class="seg-btn" data-val="plume">Plume</button>
+                <button class="seg-btn" data-val="bob">Bob</button>
+              </div>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Coat Pattern (Zero-Mixel Semantic Zones)</label>
+            <div class="seg-group" id="seg-pattern">
+              <button class="seg-btn" data-val="muzzle_paws">Muzzle & Paws</button>
+              <button class="seg-btn" data-val="solid">Solid</button>
+              <button class="seg-btn" data-val="tuxedo">Tuxedo</button>
+              <button class="seg-btn" data-val="socks">Socks</button>
+              <button class="seg-btn" data-val="blaze">Blaze</button>
+              <button class="seg-btn" data-val="saddle">Saddle</button>
+              <button class="seg-btn" data-val="calico">Calico / Tri</button>
+              <button class="seg-btn" data-val="spotted">Spotted</button>
+              <button class="seg-btn" data-val="tabby">Tabby</button>
+            </div>
+          </div>
+
+          <div class="field">
+            <label>Accessory</label>
+            <div class="seg-group" id="seg-accessory">
+              <button class="seg-btn" data-val="none">None</button>
+              <button class="seg-btn" data-val="collar">Collar + Bell</button>
+              <button class="seg-btn" data-val="bandana">Bandana</button>
+              <button class="seg-btn" data-val="bow">Tiny Bow</button>
+              <button class="seg-btn" data-val="sprout">Leaf Sprout</button>
+            </div>
+          </div>
+
+          <div class="field" style="margin-bottom:0">
+            <label>OKLCH Auto-Shaded Palette (Dark-Theme Proof)</label>
+            <div class="color-grid">
+              <div class="color-box"><input type="color" id="col-primary" /><span>Main</span></div>
+              <div class="color-box"><input type="color" id="col-secondary" /><span>Muzzle</span></div>
+              <div class="color-box"><input type="color" id="col-marking" /><span>Marks</span></div>
+              <div class="color-box"><input type="color" id="col-eye" /><span>Eyes</span></div>
+              <div class="color-box"><input type="color" id="col-collar" /><span>Acc</span></div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 3. Optional Consent-Gated BYO AI Mode A -->
+        <details>
+          <summary>Optional: BYO AI Auto-Matcher (Vision → Rig Traits)</summary>
+          <div class="consent-box">
+            Privacy notice: Offline mode never sends anything over the network. Only if you click
+            <b>Auto-Match with AI</b> below will your cropped pet photo be sent directly from your
+            browser to your chosen provider using your own session-only API key.
+          </div>
+          <div class="field-row">
+            <div class="field">
+              <label for="ai-provider">Provider (Browser CORS)</label>
+              <select id="ai-provider">
+                <option value="gemini">Google Gemini</option>
+                <option value="openai">OpenAI Direct</option>
+                <option value="openrouter">OpenRouter</option>
+                <option value="anthropic">Anthropic Claude</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="ai-model">Model</label>
+              <input id="ai-model" type="text" value="gemini-2.5-flash" />
+            </div>
+          </div>
+          <div class="field">
+            <label for="ai-key">Your API Key (never saved)</label>
+            <input id="ai-key" type="password" placeholder="Paste API key..." />
+          </div>
+          <button class="btn" id="btn-ai-match" style="width:100%">Auto-Match Photo with BYO AI</button>
+          <div class="status-toast" id="ai-status"></div>
+        </details>
+
+        <!-- 4. Import Existing .petpal / Card / Custom 288x240 Sheet -->
+        <details>
+          <summary>Import: Existing .petpal, Pet Card PNG, or Custom Aseprite Sheet</summary>
+          <p class="hint">
+            Load a previously exported <b>.petpal</b> or <b>Pet Trading Card PNG</b> to re-edit it,
+            or wrap any <b>288×240 (6×5 of 48×48)</b> pixel-art PNG into a <code>.petpal</code>.
+          </p>
+          <input type="file" id="import-input" accept=".petpal,image/png" hidden />
+          <button class="btn" id="btn-import-file" style="width:100%; margin-top:8px">
+            Pick .petpal / Pet Card / 288×240 PNG...
+          </button>
+        </details>
+      </section>
+
+      <section class="right-col">
+        <!-- Live Interactive Window Border Preview -->
+        <div class="card">
+          <h2>
+            <span>Live Desktop Border Preview</span>
+            <span id="lint-badge" style="color: var(--accent)">25/25 frames · crisp binary alpha</span>
+          </h2>
+          <canvas class="preview-canvas" id="preview-canvas" width="720" height="300"></canvas>
+          <div class="toolbar">
+            <div class="seg-group" id="seg-action">
+              <button class="seg-btn active" data-act="auto">Auto</button>
+              <button class="seg-btn" data-act="sit">Sit</button>
+              <button class="seg-btn" data-act="idle">Idle</button>
+              <button class="seg-btn" data-act="sleep">Sleep</button>
+              <button class="seg-btn" data-act="play">Play</button>
+              <button class="seg-btn" data-act="zoomin">Zoomies!</button>
+            </div>
+            <div class="seg-group">
+              <button class="seg-btn active" id="btn-theme">Dark UI</button>
+              <button class="seg-btn" id="btn-halo">1px Halo</button>
+              <button class="seg-btn active" data-scale="3">3×</button>
+              <button class="seg-btn" data-scale="2">2×</button>
+              <button class="seg-btn" data-scale="4">4×</button>
+            </div>
+          </div>
+        </div>
+
+        <!-- Export Actions -->
+        <div class="card">
+          <h2><span>Export for Your ~2 MB Rust Runner</span></h2>
+          <div class="export-bar">
+            <button class="btn primary" id="btn-dl-petpal">Download .petpal</button>
+            <button class="btn primary" id="btn-dl-card">Download Pet Card (.png)</button>
+            <button class="btn" id="btn-copy-link">Copy Zero-Backend Share Link</button>
+            <button class="btn" id="btn-dl-atlas">Export 1× Atlas PNG (288×240)</button>
+          </div>
+          <div class="status-toast" id="export-status"></div>
+          <p class="hint">
+            Tip: Drag either the <b>.petpal</b> file OR the <b>Pet Card .png</b> straight onto your
+            running <code>petpal.exe</code> desktop buddy to swap instantly!
+          </p>
+        </div>
+
+        <!-- Full 25-frame Sprite Atlas Inspector -->
+        <div class="card">
+          <h2><span>Sprite Sheet Inspector (48×48 × 25 frames)</span></h2>
+          <div class="sheet-wrap">
+            <canvas class="sheet-canvas" id="sheet-canvas" width="${ATLAS_W}" height="${ATLAS_H}"></canvas>
+          </div>
+        </div>
+      </section>
+    </div>
+  </div>
+`;
+
+const preview = new PreviewSandbox(document.querySelector<HTMLCanvasElement>('#preview-canvas')!);
+const sheetCanvas = document.querySelector<HTMLCanvasElement>('#sheet-canvas')!;
+const sheetCtx = sheetCanvas.getContext('2d')!;
+const photoCanvas = document.querySelector<HTMLCanvasElement>('#photo-canvas')!;
+const photoCtx = photoCanvas.getContext('2d')!;
+const exportStatus = document.querySelector<HTMLDivElement>('#export-status')!;
+
+function setStatus(msg: string, isErr = false) {
+  exportStatus.textContent = msg;
+  exportStatus.className = isErr ? 'status-toast err' : 'status-toast';
+}
+
+function renderPhotoCanvas() {
+  if (!activePhoto) return;
+  const W = photoCanvas.width;
+  const H = photoCanvas.height;
+  photoCtx.fillStyle = '#151619';
+  photoCtx.fillRect(0, 0, W, H);
+
+  const fit = Math.max(W / activePhoto.width, H / activePhoto.height) * photoZoom;
+  const dw = activePhoto.width * fit;
+  const dh = activePhoto.height * fit;
+  const dx = (W - dw) / 2 + photoOffsetX;
+  const dy = (H - dh) / 2 + photoOffsetY;
+  photoCtx.drawImage(activePhoto, dx, dy, dw, dh);
+
+  // Pet reticle guide overlay (matches wider 0.44 extraction ellipse)
+  photoCtx.save();
+  photoCtx.strokeStyle = 'rgba(166, 178, 139, 0.85)';
+  photoCtx.lineWidth = 2;
+  photoCtx.setLineDash([6, 4]);
+  photoCtx.beginPath();
+  photoCtx.ellipse(W / 2, H / 2, W * 0.44, H * 0.44, 0, 0, Math.PI * 2);
+  photoCtx.stroke();
+  photoCtx.restore();
+}
+
+function getCleanPhotoCanvas(): HTMLCanvasElement {
+  const clean = document.createElement('canvas');
+  clean.width = photoCanvas.width;
+  clean.height = photoCanvas.height;
+  if (!activePhoto) return clean;
+  const c = clean.getContext('2d')!;
+  const fit = Math.max(clean.width / activePhoto.width, clean.height / activePhoto.height) * photoZoom;
+  const dw = activePhoto.width * fit;
+  const dh = activePhoto.height * fit;
+  c.drawImage(activePhoto, (clean.width - dw) / 2 + photoOffsetX, (clean.height - dh) / 2 + photoOffsetY, dw, dh);
+  return clean;
+}
+
+function renderDetectedSwatches(swatches: string[]) {
+  const wrap = document.querySelector<HTMLDivElement>('#detected-swatches')!;
+  wrap.innerHTML = '';
+  if (swatches.length === 0) return;
+  const lbl = document.createElement('span');
+  lbl.style.fontFamily = 'var(--mono)';
+  lbl.style.fontSize = '10px';
+  lbl.style.color = 'var(--muted)';
+  lbl.textContent = 'Detected:';
+  wrap.appendChild(lbl);
+  for (const hex of swatches) {
+    const btn = document.createElement('button');
+    btn.className = 'role-chip';
+    btn.title = `Assign ${hex} to selected role`;
+    btn.innerHTML = `<span class="swatch-dot" style="background:${hex}"></span>${hex}`;
+    btn.addEventListener('click', () => {
+      recipe[activeSampleRole] = hex;
+      syncAll();
+      renderPatternThumbs();
+      setStatus(`Assigned ${hex} to ${activeSampleRole.replace('Hex', '')}`);
+    });
+    wrap.appendChild(btn);
+  }
+}
+
+function runOfflinePhotoExtract() {
+  if (!activePhoto) return;
+  const clean = getCleanPhotoCanvas();
+  const res = extractPetPaletteFromCanvas(clean, excludedBgColors);
+  recipe.primaryHex = res.primaryHex;
+  recipe.secondaryHex = res.secondaryHex;
+  recipe.markingHex = res.markingHex;
+  suggestedPatterns = res.suggestedPatterns;
+  recipe.pattern = res.suggestedPatterns[0];
+  syncAll();
+  renderDetectedSwatches(res.swatches);
+  renderPatternThumbs();
+  preview.triggerRevealBounce();
+  setStatus('Extracted palette offline (0 bytes uploaded). Click a thumbnail or swatch to refine!');
+}
+
+function renderPatternThumbs() {
+  const wrap = document.querySelector<HTMLDivElement>('#pattern-thumbs')!;
+  wrap.innerHTML = '';
+  for (const pat of suggestedPatterns) {
+    const btn = document.createElement('button');
+    btn.className = `pattern-thumb ${recipe.pattern === pat ? 'active' : ''}`;
+    const c = document.createElement('canvas');
+    c.width = 48;
+    c.height = 48;
+    const tmp = bakePet({ ...recipe, pattern: pat });
+    const ctx = c.getContext('2d')!;
+    const img = ctx.createImageData(48, 48);
+    for (let y = 0; y < 48; y++) {
+      for (let x = 0; x < 48; x++) {
+        const si = (y * tmp.width + x) * 4;
+        const di = (y * 48 + x) * 4;
+        img.data[di] = tmp.rgba[si];
+        img.data[di + 1] = tmp.rgba[si + 1];
+        img.data[di + 2] = tmp.rgba[si + 2];
+        img.data[di + 3] = tmp.rgba[si + 3];
+      }
+    }
+    ctx.putImageData(img, 0, 0);
+    btn.appendChild(c);
+    const lbl = document.createElement('span');
+    lbl.textContent = pat.replace('_', ' ');
+    btn.appendChild(lbl);
+    btn.addEventListener('click', () => {
+      recipe.pattern = pat;
+      syncAll();
+      renderPatternThumbs();
+    });
+    wrap.appendChild(btn);
+  }
+}
+
+function syncAll() {
+  baked = bakePet(recipe);
+  preview.setBaked(baked);
+  sheetCtx.putImageData(new ImageData(new Uint8ClampedArray(baked.rgba), baked.width, baked.height), 0, 0);
+
+  const badge = document.querySelector<HTMLSpanElement>('#lint-badge')!;
+  badge.textContent = baked.lint.ok
+    ? `${baked.lint.nonEmptyFrames}/25 frames · ${baked.lint.uniqueColors} colors · crisp alpha`
+    : `Lint warnings: ${baked.lint.warnings.join(', ')}`;
+
+  // Sync form controls
+  (document.querySelector<HTMLInputElement>('#inp-name')!).value = recipe.name;
+  (document.querySelector<HTMLSelectElement>('#sel-personality')!).value = recipe.personality;
+  (document.querySelector<HTMLInputElement>('#col-primary')!).value = recipe.primaryHex;
+  (document.querySelector<HTMLInputElement>('#col-secondary')!).value = recipe.secondaryHex;
+  (document.querySelector<HTMLInputElement>('#col-marking')!).value = recipe.markingHex;
+  (document.querySelector<HTMLInputElement>('#col-eye')!).value = recipe.eyeHex;
+  (document.querySelector<HTMLInputElement>('#col-collar')!).value = recipe.collarHex;
+
+  // Sync role dots
+  const roles: SampleRole[] = ['primaryHex', 'secondaryHex', 'markingHex', 'eyeHex', 'collarHex'];
+  for (const r of roles) {
+    const dot = document.querySelector<HTMLSpanElement>(`#dot-${r}`);
+    if (dot) dot.style.background = recipe[r];
+  }
+
+  const markGroup = (id: string, val: string) => {
+    document.querySelectorAll<HTMLButtonElement>(`#${id} .seg-btn`).forEach((b) => {
+      b.classList.toggle('active', b.dataset.val === val);
+    });
+  };
+  markGroup('seg-species', recipe.species);
+  markGroup('seg-ears', recipe.ears);
+  markGroup('seg-tail', recipe.tail);
+  markGroup('seg-pattern', recipe.pattern);
+  markGroup('seg-accessory', recipe.accessory);
+
+  document.querySelector<HTMLSpanElement>('#ex-count')!.textContent = String(excludedBgColors.length);
+}
+
+// --- Bind Controls ---
+function bindSeg<T extends string>(id: string, onPick: (val: T) => void) {
+  document.querySelectorAll<HTMLButtonElement>(`#${id} .seg-btn`).forEach((b) => {
+    b.addEventListener('click', () => {
+      onPick(b.dataset.val as T);
+      syncAll();
+      if (activePhoto) renderPatternThumbs();
+    });
+  });
+}
+
+bindSeg<SpeciesId>('seg-species', (v) => {
+  recipe.species = v;
+  // Sensible default ears when switching species (user can still override right below)
+  if (v === 'cat') recipe.ears = 'pointy';
+  else if (v === 'fluffy_dog') recipe.ears = 'floppy';
+});
+bindSeg<EarStyle>('seg-ears', (v) => (recipe.ears = v));
+bindSeg<TailStyle>('seg-tail', (v) => (recipe.tail = v));
+bindSeg<PatternId>('seg-pattern', (v) => (recipe.pattern = v));
+bindSeg<AccessoryId>('seg-accessory', (v) => (recipe.accessory = v));
+
+document.querySelector<HTMLInputElement>('#inp-name')!.addEventListener('input', (e) => {
+  recipe.name = (e.target as HTMLInputElement).value;
+  syncAll();
+});
+
+document.querySelector<HTMLSelectElement>('#sel-personality')!.addEventListener('change', (e) => {
+  recipe.personality = (e.target as HTMLSelectElement).value as PersonalityPreset;
+  syncAll();
+});
+
+const colorBindings: Array<[string, SampleRole]> = [
+  ['#col-primary', 'primaryHex'],
+  ['#col-secondary', 'secondaryHex'],
+  ['#col-marking', 'markingHex'],
+  ['#col-eye', 'eyeHex'],
+  ['#col-collar', 'collarHex'],
+];
+for (const [sel, key] of colorBindings) {
+  document.querySelector<HTMLInputElement>(sel)!.addEventListener('input', (e) => {
+    recipe[key] = (e.target as HTMLInputElement).value;
+    syncAll();
+    if (activePhoto) renderPatternThumbs();
+  });
+}
+
+// Presets
+document.querySelector('#btn-preset-mochi')!.addEventListener('click', () => {
+  recipe = { ...DEFAULT_RECIPE };
+  syncAll();
+  preview.triggerRevealBounce();
+});
+document.querySelector('#btn-preset-golden')!.addEventListener('click', () => {
+  recipe = {
+    ...DEFAULT_RECIPE,
+    name: 'Sunny',
+    species: 'fluffy_dog',
+    ears: 'floppy',
+    tail: 'plume',
+    pattern: 'muzzle_paws',
+    primaryHex: '#d89b4e',
+    secondaryHex: '#f1d6a7',
+    markingHex: '#b37432',
+    eyeHex: '#3c2516',
+    accessory: 'bandana',
+    collarHex: '#3e8e7e',
+  };
+  syncAll();
+  preview.triggerRevealBounce();
+});
+document.querySelector('#btn-preset-tuxcat')!.addEventListener('click', () => {
+  recipe = {
+    ...DEFAULT_RECIPE,
+    name: 'Binx',
+    species: 'cat',
+    ears: 'pointy',
+    tail: 'curl',
+    pattern: 'tuxedo',
+    primaryHex: '#23242b',
+    secondaryHex: '#e7e7ec',
+    markingHex: '#3d3f4d',
+    eyeHex: '#63d471',
+    accessory: 'collar',
+    collarHex: '#d94c5f',
+  };
+  syncAll();
+  preview.triggerRevealBounce();
+});
+document.querySelector('#btn-preset-calico')!.addEventListener('click', () => {
+  recipe = {
+    ...DEFAULT_RECIPE,
+    name: 'Miso',
+    species: 'cat',
+    ears: 'pointy',
+    tail: 'plume',
+    pattern: 'calico',
+    primaryHex: '#f1eee8',
+    secondaryHex: '#df7d2e',
+    markingHex: '#232228',
+    eyeHex: '#b4c94b',
+    accessory: 'none',
+    collarHex: '#63b86b',
+  };
+  syncAll();
+  preview.triggerRevealBounce();
+});
+
+// Photo upload & interactive reticle / eyedropper
+const photoInput = document.querySelector<HTMLInputElement>('#photo-input')!;
+const photoZone = document.querySelector<HTMLDivElement>('#photo-zone')!;
+const photoPlaceholder = document.querySelector<HTMLDivElement>('#photo-placeholder')!;
+const photoControls = document.querySelector<HTMLDivElement>('#photo-controls')!;
+const clearPhotoBtn = document.querySelector<HTMLButtonElement>('#btn-clear-photo')!;
+
+function loadPhotoFile(file: File) {
+  const url = URL.createObjectURL(file);
+  const img = new Image();
+  img.onload = () => {
+    URL.revokeObjectURL(url);
+    activePhoto = img;
+    photoOffsetX = 0;
+    photoOffsetY = 0;
+    photoZoom = 1.0;
+    excludedBgColors = [];
+    photoZone.classList.add('has-photo');
+    photoPlaceholder.style.display = 'none';
+    photoCanvas.style.display = 'block';
+    photoControls.style.display = 'block';
+    clearPhotoBtn.style.display = 'inline-block';
+    renderPhotoCanvas();
+    runOfflinePhotoExtract();
+  };
+  img.src = url;
+}
+
+photoZone.addEventListener('click', () => {
+  if (!activePhoto) photoInput.click();
+});
+photoInput.addEventListener('change', () => {
+  const f = photoInput.files?.[0];
+  if (f) loadPhotoFile(f);
+  photoInput.value = '';
+});
+photoZone.addEventListener('dragover', (e) => {
+  e.preventDefault();
+});
+photoZone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  const f = e.dataTransfer?.files?.[0];
+  if (f && f.type.startsWith('image/')) loadPhotoFile(f);
+});
+
+clearPhotoBtn.addEventListener('click', (e) => {
+  e.stopPropagation();
+  activePhoto = null;
+  excludedBgColors = [];
+  photoZone.classList.remove('has-photo');
+  photoPlaceholder.style.display = 'block';
+  photoCanvas.style.display = 'none';
+  photoControls.style.display = 'none';
+  clearPhotoBtn.style.display = 'none';
+});
+
+document.querySelector('#btn-reextract')!.addEventListener('click', runOfflinePhotoExtract);
+document.querySelector('#btn-zoom-in')!.addEventListener('click', () => {
+  photoZoom = Math.min(3, photoZoom + 0.2);
+  renderPhotoCanvas();
+  runOfflinePhotoExtract();
+});
+document.querySelector('#btn-zoom-out')!.addEventListener('click', () => {
+  photoZoom = Math.max(0.6, photoZoom - 0.2);
+  renderPhotoCanvas();
+  runOfflinePhotoExtract();
+});
+document.querySelector('#btn-clear-ex')!.addEventListener('click', () => {
+  excludedBgColors = [];
+  runOfflinePhotoExtract();
+});
+
+document.querySelectorAll<HTMLButtonElement>('#role-chips .role-chip').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    activeSampleRole = btn.dataset.role as SampleRole;
+    document.querySelectorAll('#role-chips .role-chip').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+  });
+});
+
+let photoDragStart: { x: number; y: number; ox: number; oy: number; moved: boolean } | null = null;
+let suppressNextPhotoClick = false;
+
+photoCanvas.addEventListener('mousedown', (e) => {
+  if (!activePhoto || e.button !== 0) return;
+  photoDragStart = { x: e.clientX, y: e.clientY, ox: photoOffsetX, oy: photoOffsetY, moved: false };
+});
+
+window.addEventListener('mousemove', (e) => {
+  if (!photoDragStart || !activePhoto) return;
+  const dx = e.clientX - photoDragStart.x;
+  const dy = e.clientY - photoDragStart.y;
+  if (Math.hypot(dx, dy) > 4) {
+    photoDragStart.moved = true;
+    photoOffsetX = photoDragStart.ox + dx;
+    photoOffsetY = photoDragStart.oy + dy;
+    renderPhotoCanvas();
+  }
+});
+
+window.addEventListener('mouseup', () => {
+  if (!photoDragStart) return;
+  const wasDrag = photoDragStart.moved;
+  photoDragStart = null;
+  if (wasDrag) {
+    suppressNextPhotoClick = true;
+    runOfflinePhotoExtract();
+  }
+});
+
+photoCanvas.addEventListener('click', (e) => {
+  if (!activePhoto) return;
+  if (suppressNextPhotoClick) {
+    suppressNextPhotoClick = false;
+    return;
+  }
+  const rect = photoCanvas.getBoundingClientRect();
+  const x = ((e.clientX - rect.left) / rect.width) * photoCanvas.width;
+  const y = ((e.clientY - rect.top) / rect.height) * photoCanvas.height;
+  const clean = getCleanPhotoCanvas();
+  const rgb = sampleMedian5x5(clean, x, y);
+  recipe[activeSampleRole] = rgbToHex(rgb);
+  syncAll();
+  renderPatternThumbs();
+  setStatus(`Sampled ${recipe[activeSampleRole]} into ${activeSampleRole.replace('Hex', '')}`);
+});
+
+photoCanvas.addEventListener('contextmenu', (e) => {
+  e.preventDefault();
+  if (!activePhoto) return;
+  const rect = photoCanvas.getBoundingClientRect();
+  const x = ((e.clientX - rect.left) / rect.width) * photoCanvas.width;
+  const y = ((e.clientY - rect.top) / rect.height) * photoCanvas.height;
+  const clean = getCleanPhotoCanvas();
+  const rgb = sampleMedian5x5(clean, x, y);
+  excludedBgColors.push(rgb);
+  runOfflinePhotoExtract();
+  setStatus(`Excluded background color ${rgbToHex(rgb)} & re-extracted!`);
+});
+
+// Preview toolbar
+document.querySelectorAll<HTMLButtonElement>('#seg-action .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#seg-action .seg-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    preview.setActionMode(btn.dataset.act as ActionKind | 'auto');
+  });
+});
+
+let darkMode = true;
+document.querySelector<HTMLButtonElement>('#btn-theme')!.addEventListener('click', (e) => {
+  darkMode = !darkMode;
+  preview.setDarkTheme(darkMode);
+  const btn = e.currentTarget as HTMLButtonElement;
+  btn.textContent = darkMode ? 'Dark UI' : 'Light UI';
+  btn.classList.toggle('active', darkMode);
+});
+
+let haloOn = false;
+document.querySelector<HTMLButtonElement>('#btn-halo')!.addEventListener('click', (e) => {
+  haloOn = !haloOn;
+  preview.setHalo(haloOn);
+  (e.currentTarget as HTMLButtonElement).classList.toggle('active', haloOn);
+});
+
+document.querySelectorAll<HTMLButtonElement>('[data-scale]').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('[data-scale]').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    preview.setScale(Number(btn.dataset.scale));
+  });
+});
+
+// Exports
+function safeSlug(name: string): string {
+  return (name.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-') || 'petpal').slice(0, 32);
+}
+
+document.querySelector('#btn-dl-petpal')!.addEventListener('click', async () => {
+  try {
+    const bytes = await buildPetPalBytes(baked);
+    const fname = `${safeSlug(recipe.name)}.petpal`;
+    triggerDownload(bytes, fname, 'application/octet-stream');
+    setStatus(`Exported ${fname} (${(bytes.length / 1024).toFixed(1)} KB) — drag onto petpal.exe!`);
+  } catch (err) {
+    setStatus(String(err), true);
+  }
+});
+
+document.querySelector('#btn-dl-card')!.addEventListener('click', async () => {
+  try {
+    const bytes = await buildTradingCardPng(baked, recipe);
+    const fname = `${safeSlug(recipe.name)}-card.png`;
+    triggerDownload(bytes, fname, 'image/png');
+    setStatus(`Exported Pet Card ${fname} (${(bytes.length / 1024).toFixed(1)} KB) — share or drag onto petpal.exe!`);
+  } catch (err) {
+    setStatus(String(err), true);
+  }
+});
+
+document.querySelector('#btn-dl-atlas')!.addEventListener('click', async () => {
+  try {
+    const bytes = await rgbaToPngBytes(baked.rgba, baked.width, baked.height);
+    triggerDownload(bytes, `${safeSlug(recipe.name)}-atlas-288x240.png`, 'image/png');
+    setStatus('Exported 1× 288×240 PNG sprite sheet.');
+  } catch (err) {
+    setStatus(String(err), true);
+  }
+});
+
+document.querySelector('#btn-copy-link')!.addEventListener('click', async () => {
+  const hash = encodeRecipeToHash(recipe);
+  window.history.replaceState(null, '', hash);
+  const full = window.location.href;
+  try {
+    await navigator.clipboard.writeText(full);
+    setStatus('Copied zero-backend share link to clipboard!');
+  } catch {
+    setStatus(`URL updated with share hash (${hash.slice(0, 28)}...)`);
+  }
+});
+
+// Optional BYO AI Mode A
+const aiProviderSel = document.querySelector<HTMLSelectElement>('#ai-provider')!;
+const aiModelInp = document.querySelector<HTMLInputElement>('#ai-model')!;
+const aiKeyInp = document.querySelector<HTMLInputElement>('#ai-key')!;
+const aiStatus = document.querySelector<HTMLDivElement>('#ai-status')!;
+
+aiProviderSel.addEventListener('change', () => {
+  aiModelInp.value = DEFAULT_MODELS[aiProviderSel.value as AiProviderId];
+});
+
+document.querySelector('#btn-ai-match')!.addEventListener('click', async () => {
+  if (!activePhoto) {
+    aiStatus.textContent = 'Drop a pet photo in section 1 first!';
+    aiStatus.className = 'status-toast err';
+    return;
+  }
+  aiStatus.textContent = 'Analyzing photo with your BYO provider...';
+  aiStatus.className = 'status-toast';
+  try {
+    const clean = getCleanPhotoCanvas();
+    const dataUrl = clean.toDataURL('image/jpeg', 0.85);
+    const patch = await matchPetWithByoAi({
+      provider: aiProviderSel.value as AiProviderId,
+      apiKey: aiKeyInp.value,
+      model: aiModelInp.value.trim() || DEFAULT_MODELS[aiProviderSel.value as AiProviderId],
+      photoDataUrl: dataUrl,
+    });
+    recipe = { ...recipe, ...patch };
+    syncAll();
+    preview.triggerRevealBounce();
+    aiStatus.textContent = `Matched via ${aiProviderSel.value}! Baked cleanly onto crisp 48×48 rig.`;
+  } catch (err) {
+    aiStatus.textContent = err instanceof Error ? err.message : String(err);
+    aiStatus.className = 'status-toast err';
+  }
+});
+
+// Import .petpal / Pet Card / custom 288x240 PNG sheet
+const importInput = document.querySelector<HTMLInputElement>('#import-input')!;
+document.querySelector('#btn-import-file')!.addEventListener('click', () => importInput.click());
+importInput.addEventListener('change', async () => {
+  const file = importInput.files?.[0];
+  importInput.value = '';
+  if (!file) return;
+  try {
+    const bytes = new Uint8Array(await file.arrayBuffer());
+    const extracted = tryExtractRecipeFromBytes(bytes);
+    if (extracted) {
+      recipe = { ...DEFAULT_RECIPE, ...extracted };
+      syncAll();
+      preview.triggerRevealBounce();
+      setStatus(`Loaded editable recipe for "${recipe.name}" from ${file.name}!`);
+      return;
+    }
+    // Otherwise check if it's a custom 288x240 PNG sprite sheet and wrap it into a .petpal!
+    if (file.type === 'image/png') {
+      const zip = await buildCustomSheetPetPal(file.name.replace(/\.png$/i, ''), bytes, recipe.personality);
+      triggerDownload(zip, `${safeSlug(file.name.replace(/\.png$/i, ''))}.petpal`, 'application/octet-stream');
+      setStatus(`Wrapped custom PNG sheet into a .petpal bundle (${(zip.length / 1024).toFixed(1)} KB)!`);
+    } else {
+      setStatus('File did not contain an editable Studio recipe.', true);
+    }
+  } catch (err) {
+    setStatus(String(err), true);
+  }
+});
+
+syncAll();
