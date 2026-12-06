@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import { buildCoatRamp } from './color';
 import { decodeRecipeFromHash, encodeRecipeToHash, tryExtractRecipeFromBytes, writeStoredZip } from './export';
+import { PET_PRESETS } from './presets';
 import { ATLAS_H, ATLAS_W, bakePet } from './rigs';
 import { DEFAULT_RECIPE, type PatternId, type SpeciesId } from './types';
 
@@ -58,5 +59,18 @@ describe('Pet Pals Studio Baker', () => {
     const decoded = decodeRecipeFromHash(hash);
     expect(decoded?.name).toBe('Binx');
     expect(decoded?.pattern).toBe('tuxedo');
+  });
+
+  test('all preset gallery entries have unique IDs and bake cleanly for 1-click .petpal export', () => {
+    expect(PET_PRESETS.length).toBeGreaterThanOrEqual(10);
+    const ids = new Set<string>();
+    for (const preset of PET_PRESETS) {
+      expect(ids.has(preset.id)).toBe(false);
+      ids.add(preset.id);
+      const baked = bakePet(preset.recipe);
+      expect(baked.lint.ok).toBe(true);
+      expect(baked.lint.nonEmptyFrames).toBe(20);
+      expect(baked.manifest.name).toBe(preset.recipe.name);
+    }
   });
 });

@@ -12,8 +12,9 @@ import {
   tryExtractRecipeFromBytes,
 } from './export';
 import { extractPetPaletteFromCanvas, sampleMedian5x5 } from './photo';
+import { PET_PRESETS, type PetPreset, type PresetCategory } from './presets';
 import { PreviewSandbox } from './preview';
-import { ATLAS_H, ATLAS_W, bakePet } from './rigs';
+import { ATLAS_H, ATLAS_W, CELL_H, CELL_W, bakePet } from './rigs';
 import {
   DEFAULT_RECIPE,
   type AccessoryId,
@@ -50,6 +51,7 @@ app.innerHTML = `
     <nav class="nav">
       <a class="wordmark" href="#top"><strong>pet</strong><span>pals</span></a>
       <div class="nav-links">
+        <a href="#presets">Presets</a>
         <a href="#studio">Studio</a>
         <a href="#controls">Controls</a>
         <a href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">Download .exe</a>
@@ -96,9 +98,10 @@ app.innerHTML = `
         </div>
         <div class="hero-pet-tabs" id="hero-pet-tabs">
           <button class="hero-pet-tab active" data-preset="mochi">Mochi</button>
-          <button class="hero-pet-tab" data-preset="golden">Maple Pup</button>
-          <button class="hero-pet-tab" data-preset="tuxcat">Tux Cat</button>
-          <button class="hero-pet-tab" data-preset="calico">Calico</button>
+          <button class="hero-pet-tab" data-preset="snowball">White Dog</button>
+          <button class="hero-pet-tab" data-preset="maple">Maple</button>
+          <button class="hero-pet-tab" data-preset="milo">White Cat</button>
+          <button class="hero-pet-tab" data-preset="patches">Calico</button>
         </div>
       </div>
     </section>
@@ -131,20 +134,26 @@ app.innerHTML = `
     </section>
 
     <main class="studio-band" id="studio">
-      <div class="studio-header">
+      <div class="studio-header" id="presets">
         <div>
           <div class="studio-kicker">100% CLIENT-SIDE · ZERO UPLOADS · $0 OPEN SOURCE</div>
           <h2 class="studio-title">
-            OFFLINE <strong>PET PALS STUDIO</strong> &amp; <span class="mint-text"><strong>TRADING CARDS</strong></span>
+            OFFLINE <strong>PET PALS STUDIO</strong> &amp; <span class="mint-text"><strong>PRESET PACKS</strong></span>
           </h2>
         </div>
-        <div class="preset-bar">
-          <button class="seg-btn" id="btn-preset-mochi" title="Load Mochi (Black Fluffy Dawg)">Mochi Preset</button>
-          <button class="seg-btn" id="btn-preset-golden">Golden Pup</button>
-          <button class="seg-btn" id="btn-preset-tuxcat">Tuxedo Cat</button>
-          <button class="seg-btn" id="btn-preset-calico">Calico Cat</button>
+        <div class="preset-bar" id="preset-filters">
+          <button class="seg-btn active" data-cat="all">All (${PET_PRESETS.length})</button>
+          <button class="seg-btn" data-cat="dog">Dogs (${PET_PRESETS.filter((p) => p.category === 'dog').length})</button>
+          <button class="seg-btn" data-cat="cat">Cats (${PET_PRESETS.filter((p) => p.category === 'cat').length})</button>
         </div>
       </div>
+
+      <section class="preset-gallery-wrap" aria-label="Ready-to-download pet presets">
+        <div class="preset-gallery" id="preset-gallery"></div>
+        <p class="hint" style="margin-top:8px">
+          Click any preset to customize it below, or hit <b>↓ .petpal</b> to download it immediately and drop it onto <code>petpal.exe</code>.
+        </p>
+      </section>
 
       <div class="grid">
         <section class="left-col">
@@ -593,66 +602,112 @@ for (const [sel, key] of colorBindings) {
   });
 }
 
-// Presets
-document.querySelector('#btn-preset-mochi')!.addEventListener('click', () => {
-  recipe = { ...DEFAULT_RECIPE };
+// Presets Gallery (live baked pixel thumbnails + 1-click .petpal download!)
+let activePresetId: string | null = 'mochi';
+let activePresetFilter: 'all' | PresetCategory = 'all';
+const presetGalleryEl = document.querySelector<HTMLDivElement>('#preset-gallery')!;
+const presetTmpCanvas = document.createElement('canvas');
+presetTmpCanvas.width = CELL_W;
+presetTmpCanvas.height = CELL_H;
+const presetTmpCtx = presetTmpCanvas.getContext('2d')!;
+
+function selectPreset(presetId: string) {
+  const found = PET_PRESETS.find((p) => p.id === presetId);
+  if (!found) return;
+  activePresetId = found.id;
+  recipe = { ...found.recipe };
   syncAll();
   preview.triggerRevealBounce();
+  document.querySelectorAll<HTMLButtonElement>('#hero-pet-tabs .hero-pet-tab').forEach((b) => {
+    b.classList.toggle('active', b.dataset.preset === found.id);
+  });
+  presetGalleryEl.querySelectorAll<HTMLElement>('.preset-card').forEach((card) => {
+    card.classList.toggle('active', card.dataset.presetId === found.id);
+  });
+}
+
+async function downloadPresetPetPal(preset: PetPreset) {
+  try {
+    const presetBaked = bakePet(preset.recipe);
+    const bytes = await buildPetPalBytes(presetBaked);
+    const fname = `${safeSlug(preset.recipe.name)}-${preset.id}.petpal`;
+    triggerDownload(bytes, fname, 'application/octet-stream');
+    setStatus(`Downloaded ${fname} (${(bytes.length / 1024).toFixed(1)} KB) — drag onto petpal.exe!`);
+  } catch (err) {
+    setStatus(String(err), true);
+  }
+}
+
+function renderPresetGallery() {
+  presetGalleryEl.innerHTML = '';
+  const visible =
+    activePresetFilter === 'all'
+      ? PET_PRESETS
+      : PET_PRESETS.filter((p) => p.category === activePresetFilter);
+
+  for (const preset of visible) {
+    const card = document.createElement('div');
+    card.className = `preset-card${preset.id === activePresetId ? ' active' : ''}`;
+    card.dataset.presetId = preset.id;
+    card.setAttribute('role', 'button');
+    card.tabIndex = 0;
+
+    const thumb = document.createElement('canvas');
+    thumb.width = CELL_W * 2;
+    thumb.height = CELL_H * 2;
+    const tctx = thumb.getContext('2d')!;
+    tctx.imageSmoothingEnabled = false;
+
+    const presetBaked = bakePet(preset.recipe);
+    const imgData = presetTmpCtx.createImageData(CELL_W, CELL_H);
+    for (let y = 0; y < CELL_H; y++) {
+      const srcOff = y * presetBaked.width * 4;
+      imgData.data.set(presetBaked.rgba.subarray(srcOff, srcOff + CELL_W * 4), y * CELL_W * 4);
+    }
+    presetTmpCtx.putImageData(imgData, 0, 0);
+    tctx.drawImage(presetTmpCanvas, 0, 0, CELL_W, CELL_H, 0, 0, thumb.width, thumb.height);
+
+    const meta = document.createElement('div');
+    meta.className = 'preset-meta';
+    const title = document.createElement('strong');
+    title.textContent = preset.label;
+    const sub = document.createElement('span');
+    sub.textContent = preset.subtitle;
+    meta.append(title, sub);
+
+    const dlBtn = document.createElement('button');
+    dlBtn.type = 'button';
+    dlBtn.className = 'preset-dl-btn';
+    dlBtn.textContent = '↓ .petpal';
+    dlBtn.title = `Download ${preset.label} (${preset.subtitle}) as .petpal`;
+    dlBtn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      selectPreset(preset.id);
+      void downloadPresetPetPal(preset);
+    });
+
+    card.append(thumb, meta, dlBtn);
+    card.addEventListener('click', () => selectPreset(preset.id));
+    card.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        selectPreset(preset.id);
+      }
+    });
+    presetGalleryEl.appendChild(card);
+  }
+}
+
+document.querySelectorAll<HTMLButtonElement>('#preset-filters .seg-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    activePresetFilter = btn.dataset.cat as 'all' | PresetCategory;
+    document.querySelectorAll('#preset-filters .seg-btn').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    renderPresetGallery();
+  });
 });
-document.querySelector('#btn-preset-golden')!.addEventListener('click', () => {
-  recipe = {
-    ...DEFAULT_RECIPE,
-    name: 'Sunny',
-    species: 'fluffy_dog',
-    ears: 'floppy',
-    tail: 'plume',
-    pattern: 'muzzle_paws',
-    primaryHex: '#d89b4e',
-    secondaryHex: '#f1d6a7',
-    markingHex: '#b37432',
-    eyeHex: '#3c2516',
-    accessory: 'bandana',
-    collarHex: '#3e8e7e',
-  };
-  syncAll();
-  preview.triggerRevealBounce();
-});
-document.querySelector('#btn-preset-tuxcat')!.addEventListener('click', () => {
-  recipe = {
-    ...DEFAULT_RECIPE,
-    name: 'Binx',
-    species: 'cat',
-    ears: 'pointy',
-    tail: 'curl',
-    pattern: 'tuxedo',
-    primaryHex: '#23242b',
-    secondaryHex: '#e7e7ec',
-    markingHex: '#3d3f4d',
-    eyeHex: '#63d471',
-    accessory: 'collar',
-    collarHex: '#d94c5f',
-  };
-  syncAll();
-  preview.triggerRevealBounce();
-});
-document.querySelector('#btn-preset-calico')!.addEventListener('click', () => {
-  recipe = {
-    ...DEFAULT_RECIPE,
-    name: 'Miso',
-    species: 'cat',
-    ears: 'pointy',
-    tail: 'plume',
-    pattern: 'calico',
-    primaryHex: '#f1eee8',
-    secondaryHex: '#df7d2e',
-    markingHex: '#232228',
-    eyeHex: '#b4c94b',
-    accessory: 'none',
-    collarHex: '#63b86b',
-  };
-  syncAll();
-  preview.triggerRevealBounce();
-});
+
+renderPresetGallery();
 
 // Photo upload & interactive reticle / eyedropper
 const photoInput = document.querySelector<HTMLInputElement>('#photo-input')!;
@@ -968,10 +1023,7 @@ heroTile.addEventListener('click', () => {
 
 document.querySelectorAll<HTMLButtonElement>('#hero-pet-tabs .hero-pet-tab').forEach((btn) => {
   btn.addEventListener('click', () => {
-    document.querySelectorAll('#hero-pet-tabs .hero-pet-tab').forEach((b) => b.classList.remove('active'));
-    btn.classList.add('active');
-    const id = `#btn-preset-${btn.dataset.preset}`;
-    document.querySelector<HTMLButtonElement>(id)?.click();
+    if (btn.dataset.preset) selectPreset(btn.dataset.preset);
   });
 });
 
