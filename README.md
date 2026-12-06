@@ -1,5 +1,9 @@
 # Pet Pals
 
+[![CI](https://github.com/acalexanderac/pet-pals/actions/workflows/ci.yml/badge.svg)](https://github.com/acalexanderac/pet-pals/actions/workflows/ci.yml)
+[![MIT License](https://img.shields.io/badge/license-MIT-5ce8a6?labelColor=171717)](LICENSE)
+[![CodeRabbit Pull Request Reviews](https://img.shields.io/coderabbit/prs/github/acalexanderac/pet-pals?utm_source=oss&utm_medium=github&utm_campaign=acalexanderac%2Fpet-pals&labelColor=171717&color=FF570A&link=https%3A%2F%2Fcoderabbit.ai&label=CodeRabbit+Reviews)](https://coderabbit.ai)
+
 ![Pet Pals — 2.3 MB Desktop Pets & 100% Offline Pixel Studio](studio/public/og-card.png)
 
 Ultra-lightweight open-source desktop pets (`~2.3 MB` RAM, `~415 KB` single `.exe`) + a 100% offline [**Web Pet Studio**](https://acalexanderac.github.io/pet-pals/) to turn your real pet into a pixel-art companion.
