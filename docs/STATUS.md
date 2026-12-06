@@ -25,7 +25,7 @@
   - 3 Stardew-tier 16-bit 48×48 semantic-indexed base rigs (`fluffy_dog`, `sleek_dog`, `cat`) × 9 patterns × 5 accessories + OKLCH dark-theme-proof shading
   - `.petpal` stored-ZIP export, PNG Trading Card export (`pPAL`), zero-backend URL `#p=` share links, custom sheet import, and optional consent-gated BYO AI Mode A
 - **OSS & Security infrastructure:**
-  - MIT License, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `CLAUDE.md`, `.coderabbit.yaml`, `CODEOWNERS`, issue/PR templates, Dependabot (`cargo`, `bun`, `github-actions`)
+  - GNU AGPL-3.0 License, `CONTRIBUTING.md`, `SECURITY.md`, `AGENTS.md`, `CLAUDE.md`, `.coderabbit.yaml`, `CODEOWNERS`, issue/PR templates, Dependabot (`cargo`, `bun`, `github-actions`)
   - GitHub Actions: `ci.yml`, `audit.yml` (`cargo-audit`, `bun audit`, offline/privacy grep guard), `pages.yml`, `release.yml` (prerelease & stable release channel)
   - GitHub Private Vulnerability Reporting, Dependabot Security Updates, Secret Scanning, and Push Protection enabled
 

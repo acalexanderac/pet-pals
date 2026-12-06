@@ -128,7 +128,7 @@ app.innerHTML = `
         <span class="proof-lbl">Fling &amp; Fetch</span>
       </div>
       <div class="proof-item">
-        <span class="proof-val">MIT</span>
+        <span class="proof-val">AGPL-3.0</span>
         <span class="proof-lbl">Open Source</span>
       </div>
     </section>
@@ -378,8 +378,8 @@ app.innerHTML = `
       <div class="info-cell">
         <h3>Built Open Source</h3>
         <p>
-          Pure Rust Win32 runner + zero-dependency browser Studio under the MIT license. Like having a
-          tiny pixel buddy on your taskbar? Give the repo a star!
+          Pure Rust Win32 runner + zero-dependency browser Studio under GNU AGPL-3.0 (free to modify
+          anywhere, stays open source forever). Like having a tiny pixel buddy on your taskbar? Give the repo a star!
         </p>
         <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">
           <a class="pill-cta mint" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">★ Star acalexanderac/pet-pals</a>
@@ -389,7 +389,7 @@ app.innerHTML = `
     </section>
 
     <footer class="foot-bar">
-      <span>PET PALS · MIT LICENSE · ZERO TELEMETRY</span>
+      <span>PET PALS · GNU AGPL-3.0 · ZERO TELEMETRY</span>
       <span>100% LOCAL STUDIO · RUST WIN32 RUNNER (~2.3 MB RAM)</span>
     </footer>
   </div>
