@@ -41,220 +41,345 @@ let excludedBgColors: RGB[] = [];
 let activeSampleRole: SampleRole = 'primaryHex';
 let suggestedPatterns: PatternId[] = ['muzzle_paws', 'tuxedo', 'solid'];
 
+const REPO_URL = 'https://github.com/acalexanderac/pet-pals';
+const RELEASES_URL = `${REPO_URL}/releases`;
+
 const app = document.querySelector<HTMLDivElement>('#app')!;
 app.innerHTML = `
-  <div class="shell">
-    <header class="topbar">
-      <div class="brand">
-        <h1>Pet Pals Studio</h1>
-        <span class="pill">100% OFFLINE · ZERO UPLOADS · $0 OPEN SOURCE</span>
+  <div class="page">
+    <nav class="nav">
+      <a class="wordmark" href="#top"><strong>pet</strong><span>pals</span></a>
+      <div class="nav-links">
+        <a href="#studio">Studio</a>
+        <a href="#controls">Controls</a>
+        <a href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">Download .exe</a>
+        <a href="${REPO_URL}" target="_blank" rel="noopener noreferrer">Source</a>
       </div>
-      <div class="seg-group">
-        <button class="seg-btn" id="btn-preset-mochi" title="Load Mochi (Black Fluffy Dawg)">Mochi Preset</button>
-        <button class="seg-btn" id="btn-preset-golden">Golden Pup</button>
-        <button class="seg-btn" id="btn-preset-tuxcat">Tuxedo Cat</button>
-        <button class="seg-btn" id="btn-preset-calico">Calico Cat</button>
+      <div class="nav-actions">
+        <a class="pill-cta mint" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">
+          <span>★ Star this repo</span>
+        </a>
       </div>
+    </nav>
+
+    <header class="masthead" id="top">
+      <h1>PET PALS</h1>
     </header>
 
-    <div class="grid">
-      <section class="left-col">
-        <!-- 1. Offline Photo Sampler -->
-        <div class="card">
-          <h2>
-            <span>1. Photo → Palette (Local Browser Only)</span>
-            <button class="seg-btn" id="btn-clear-photo" style="display:none">Clear</button>
+    <section class="hero-split">
+      <div class="hero-copy">
+        <div>
+          <h2 class="hero-headline">
+            WANT YOUR REAL PET <span class="hl">ON YOUR DESKTOP</span> WITHOUT ELECTRON BLOAT?
           </h2>
-          <input type="file" id="photo-input" accept="image/*" hidden />
-          <div class="photo-zone" id="photo-zone">
-            <div class="photo-placeholder" id="photo-placeholder">
-              <strong>Drop a photo of your pet here</strong>
-              <span>or click to pick an image · never leaves your device</span>
-            </div>
-            <canvas class="photo-canvas" id="photo-canvas" width="396" height="220" style="display:none"></canvas>
-          </div>
-          <div id="photo-controls" style="display:none">
-            <div class="photo-tools">
-              <button class="seg-btn" id="btn-reextract">Re-Extract</button>
-              <button class="seg-btn" id="btn-zoom-in">Zoom +</button>
-              <button class="seg-btn" id="btn-zoom-out">Zoom -</button>
-              <button class="seg-btn" id="btn-clear-ex">Reset BG Mask (<span id="ex-count">0</span>)</button>
-            </div>
-            <div class="photo-tools" id="role-chips">
-              <button class="role-chip active" data-role="primaryHex"><span class="swatch-dot" id="dot-primaryHex"></span>Main</button>
-              <button class="role-chip" data-role="secondaryHex"><span class="swatch-dot" id="dot-secondaryHex"></span>Second/Patch</button>
-              <button class="role-chip" data-role="markingHex"><span class="swatch-dot" id="dot-markingHex"></span>Dark/Marks</button>
-              <button class="role-chip" data-role="eyeHex"><span class="swatch-dot" id="dot-eyeHex"></span>Eyes</button>
-              <button class="role-chip" data-role="collarHex"><span class="swatch-dot" id="dot-collarHex"></span>Collar</button>
-            </div>
-            <div class="photo-tools" id="detected-swatches"></div>
-            <p class="hint"><b>Drag</b> photo to center your pet · <b>Click</b> photo or swatch to sample selected role · <b>Right-click</b> background to exclude.</p>
-            <div class="thumbs-row" id="pattern-thumbs"></div>
+        </div>
+        <p class="hero-sub">
+          YOU ARE IN THE RIGHT PLACE! ~2.3 MB RAM. 415 KB NATIVE .EXE. THROWABLE PIXEL TOYS &amp; 100% OFFLINE STUDIO.
+        </p>
+        <div class="hero-cta-row">
+          <a class="pill-cta mint" href="#studio">Open Pet Studio ↓</a>
+          <a class="pill-cta outline" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">Download Windows .exe</a>
+          <a class="pill-cta outline" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">★ Star on GitHub</a>
+        </div>
+      </div>
+
+      <div class="hero-mascot-cell">
+        <div class="mascot-tile" id="hero-mascot-tile" title="Click to play with your pet!">
+          <canvas id="hero-canvas" width="240" height="240"></canvas>
+          <div class="mascot-caption">
+            <span id="hero-pet-name">MOCHI</span>
+            <span id="hero-pet-state">CLICK TO PLAY</span>
           </div>
         </div>
-
-        <!-- 2. Parametric Rig Controls -->
-        <div class="card">
-          <h2><span>2. Base Rig & Traits</span></h2>
-          <div class="field-row">
-            <div class="field">
-              <label for="inp-name">Pet Name</label>
-              <input id="inp-name" type="text" maxlength="24" />
-            </div>
-            <div class="field">
-              <label for="sel-personality">Personality</label>
-              <select id="sel-personality">
-                <option value="velcro">Velcro Buddy (Balanced)</option>
-                <option value="chill">Chill Loafer (Sleepy)</option>
-                <option value="gremlin">Chaotic Gremlin (Zoomies!)</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="field">
-            <label>Species Base Rig (Stardew 16-bit 48×48)</label>
-            <div class="seg-group" id="seg-species">
-              <button class="seg-btn" data-val="fluffy_dog">Fluffy Dog</button>
-              <button class="seg-btn" data-val="sleek_dog">Maple Pup</button>
-              <button class="seg-btn" data-val="cat">Cat</button>
-            </div>
-          </div>
-
-          <div class="field">
-            <label>Coat Pattern (Zero-Mixel Semantic Zones)</label>
-            <div class="seg-group" id="seg-pattern">
-              <button class="seg-btn" data-val="muzzle_paws">Muzzle & Paws</button>
-              <button class="seg-btn" data-val="solid">Solid</button>
-              <button class="seg-btn" data-val="tuxedo">Tuxedo</button>
-              <button class="seg-btn" data-val="socks">Socks</button>
-              <button class="seg-btn" data-val="blaze">Blaze</button>
-              <button class="seg-btn" data-val="saddle">Saddle</button>
-              <button class="seg-btn" data-val="calico">Calico / Tri</button>
-              <button class="seg-btn" data-val="spotted">Spotted</button>
-              <button class="seg-btn" data-val="tabby">Tabby</button>
-            </div>
-          </div>
-
-          <div class="field">
-            <label>Accessory</label>
-            <div class="seg-group" id="seg-accessory">
-              <button class="seg-btn" data-val="none">None</button>
-              <button class="seg-btn" data-val="collar">Collar + Bell</button>
-              <button class="seg-btn" data-val="bandana">Bandana</button>
-              <button class="seg-btn" data-val="bow">Tiny Bow</button>
-              <button class="seg-btn" data-val="sprout">Leaf Sprout</button>
-            </div>
-          </div>
-
-          <div class="field" style="margin-bottom:0">
-            <label>OKLCH Auto-Shaded Palette (Dark-Theme Proof)</label>
-            <div class="color-grid">
-              <div class="color-box"><input type="color" id="col-primary" /><span>Main</span></div>
-              <div class="color-box"><input type="color" id="col-secondary" /><span>Muzzle</span></div>
-              <div class="color-box"><input type="color" id="col-marking" /><span>Marks</span></div>
-              <div class="color-box"><input type="color" id="col-eye" /><span>Eyes</span></div>
-              <div class="color-box"><input type="color" id="col-collar" /><span>Acc</span></div>
-            </div>
-          </div>
+        <div class="hero-pet-tabs" id="hero-pet-tabs">
+          <button class="hero-pet-tab active" data-preset="mochi">Mochi</button>
+          <button class="hero-pet-tab" data-preset="golden">Maple Pup</button>
+          <button class="hero-pet-tab" data-preset="tuxcat">Tux Cat</button>
+          <button class="hero-pet-tab" data-preset="calico">Calico</button>
         </div>
+      </div>
+    </section>
 
-        <!-- 3. Optional Consent-Gated BYO AI Mode A -->
-        <details>
-          <summary>Optional: BYO AI Auto-Matcher (Vision → Rig Traits)</summary>
-          <div class="consent-box">
-            Privacy notice: Offline mode never sends anything over the network. Only if you click
-            <b>Auto-Match with AI</b> below will your cropped pet photo be sent directly from your
-            browser to your chosen provider using your own session-only API key.
-          </div>
-          <div class="field-row">
-            <div class="field">
-              <label for="ai-provider">Provider (Browser CORS)</label>
-              <select id="ai-provider">
-                <option value="gemini">Google Gemini</option>
-                <option value="openai">OpenAI Direct</option>
-                <option value="openrouter">OpenRouter</option>
-                <option value="anthropic">Anthropic Claude</option>
-              </select>
-            </div>
-            <div class="field">
-              <label for="ai-model">Model</label>
-              <input id="ai-model" type="text" value="gemini-2.5-flash" />
-            </div>
-          </div>
-          <div class="field">
-            <label for="ai-key">Your API Key (never saved)</label>
-            <input id="ai-key" type="password" placeholder="Paste API key..." />
-          </div>
-          <button class="btn" id="btn-ai-match" style="width:100%">Auto-Match Photo with BYO AI</button>
-          <div class="status-toast" id="ai-status"></div>
-        </details>
+    <section class="proof-strip" aria-label="Pet Pals specs">
+      <div class="proof-item">
+        <span class="proof-val">2.3 MB</span>
+        <span class="proof-lbl">Native RAM</span>
+      </div>
+      <div class="proof-item">
+        <span class="proof-val">415 KB</span>
+        <span class="proof-lbl">Single .exe</span>
+      </div>
+      <div class="proof-item">
+        <span class="proof-val">100%</span>
+        <span class="proof-lbl">Offline Studio</span>
+      </div>
+      <div class="proof-item">
+        <span class="proof-val">0 BYTES</span>
+        <span class="proof-lbl">Telemetry</span>
+      </div>
+      <div class="proof-item">
+        <span class="proof-val">4 TOYS</span>
+        <span class="proof-lbl">Fling &amp; Fetch</span>
+      </div>
+      <div class="proof-item">
+        <span class="proof-val">MIT</span>
+        <span class="proof-lbl">Open Source</span>
+      </div>
+    </section>
 
-        <!-- 4. Import Existing .petpal / Card / Custom 288x240 Sheet -->
-        <details>
-          <summary>Import: Existing .petpal, Pet Card PNG, or Custom Aseprite Sheet</summary>
-          <p class="hint">
-            Load a previously exported <b>.petpal</b> or <b>Pet Trading Card PNG</b> to re-edit it,
-            or wrap any <b>288×240 (6×5 of 48×48)</b> pixel-art PNG into a <code>.petpal</code>.
-          </p>
-          <input type="file" id="import-input" accept=".petpal,image/png" hidden />
-          <button class="btn" id="btn-import-file" style="width:100%; margin-top:8px">
-            Pick .petpal / Pet Card / 288×240 PNG...
-          </button>
-        </details>
-      </section>
-
-      <section class="right-col">
-        <!-- Live Interactive Window Border Preview -->
-        <div class="card">
-          <h2>
-            <span>Live Desktop Border Preview</span>
-            <span id="lint-badge" style="color: var(--accent)">25/25 frames · crisp binary alpha</span>
+    <main class="studio-band" id="studio">
+      <div class="studio-header">
+        <div>
+          <div class="studio-kicker">100% CLIENT-SIDE · ZERO UPLOADS · $0 OPEN SOURCE</div>
+          <h2 class="studio-title">
+            OFFLINE <strong>PET PALS STUDIO</strong> &amp; <span class="mint-text"><strong>TRADING CARDS</strong></span>
           </h2>
-          <canvas class="preview-canvas" id="preview-canvas" width="720" height="300"></canvas>
-          <div class="toolbar">
-            <div class="seg-group" id="seg-action">
-              <button class="seg-btn active" data-act="auto">Auto</button>
-              <button class="seg-btn" data-act="sit">Sit</button>
-              <button class="seg-btn" data-act="idle">Idle</button>
-              <button class="seg-btn" data-act="sleep">Sleep</button>
-              <button class="seg-btn" data-act="play">Play</button>
-              <button class="seg-btn" data-act="zoomin">Zoomies!</button>
-            </div>
-            <div class="seg-group">
-              <button class="seg-btn active" id="btn-theme">Dark UI</button>
-              <button class="seg-btn" id="btn-halo">1px Halo</button>
-              <button class="seg-btn active" data-scale="3">3×</button>
-              <button class="seg-btn" data-scale="2">2×</button>
-              <button class="seg-btn" data-scale="4">4×</button>
-            </div>
-          </div>
         </div>
+        <div class="preset-bar">
+          <button class="seg-btn" id="btn-preset-mochi" title="Load Mochi (Black Fluffy Dawg)">Mochi Preset</button>
+          <button class="seg-btn" id="btn-preset-golden">Golden Pup</button>
+          <button class="seg-btn" id="btn-preset-tuxcat">Tuxedo Cat</button>
+          <button class="seg-btn" id="btn-preset-calico">Calico Cat</button>
+        </div>
+      </div>
 
-        <!-- Export Actions -->
-        <div class="card">
-          <h2><span>Export for Your ~2 MB Rust Runner</span></h2>
-          <div class="export-bar">
-            <button class="btn primary" id="btn-dl-petpal">Download .petpal</button>
-            <button class="btn primary" id="btn-dl-card">Download Pet Card (.png)</button>
-            <button class="btn" id="btn-copy-link">Copy Zero-Backend Share Link</button>
-            <button class="btn" id="btn-dl-atlas">Export 1× Atlas PNG (192×240)</button>
+      <div class="grid">
+        <section class="left-col">
+          <!-- 1. Offline Photo Sampler -->
+          <div class="card">
+            <h2>
+              <span>1. Photo → Palette (Local Browser Only)</span>
+              <button class="seg-btn" id="btn-clear-photo" style="display:none">Clear</button>
+            </h2>
+            <input type="file" id="photo-input" accept="image/*" hidden />
+            <div class="photo-zone" id="photo-zone">
+              <div class="photo-placeholder" id="photo-placeholder">
+                <strong>Drop a photo of your pet here</strong>
+                <span>or click to pick an image · never leaves your device</span>
+              </div>
+              <canvas class="photo-canvas" id="photo-canvas" width="396" height="220" style="display:none"></canvas>
+            </div>
+            <div id="photo-controls" style="display:none">
+              <div class="photo-tools">
+                <button class="seg-btn" id="btn-reextract">Re-Extract</button>
+                <button class="seg-btn" id="btn-zoom-in">Zoom +</button>
+                <button class="seg-btn" id="btn-zoom-out">Zoom -</button>
+                <button class="seg-btn" id="btn-clear-ex">Reset BG Mask (<span id="ex-count">0</span>)</button>
+              </div>
+              <div class="photo-tools" id="role-chips">
+                <button class="role-chip active" data-role="primaryHex"><span class="swatch-dot" id="dot-primaryHex"></span>Main</button>
+                <button class="role-chip" data-role="secondaryHex"><span class="swatch-dot" id="dot-secondaryHex"></span>Second/Patch</button>
+                <button class="role-chip" data-role="markingHex"><span class="swatch-dot" id="dot-markingHex"></span>Dark/Marks</button>
+                <button class="role-chip" data-role="eyeHex"><span class="swatch-dot" id="dot-eyeHex"></span>Eyes</button>
+                <button class="role-chip" data-role="collarHex"><span class="swatch-dot" id="dot-collarHex"></span>Collar</button>
+              </div>
+              <div class="photo-tools" id="detected-swatches"></div>
+              <p class="hint"><b>Drag</b> photo to center your pet · <b>Click</b> photo or swatch to sample selected role · <b>Right-click</b> background to exclude.</p>
+              <div class="thumbs-row" id="pattern-thumbs"></div>
+            </div>
           </div>
-          <div class="status-toast" id="export-status"></div>
-          <p class="hint">
-            Tip: Drag either the <b>.petpal</b> file OR the <b>Pet Card .png</b> straight onto your
-            running <code>petpal.exe</code> desktop buddy to swap instantly!
-          </p>
-        </div>
 
-        <!-- Full 20-frame Sprite Atlas Inspector -->
-        <div class="card">
-          <h2><span>Sprite Sheet Inspector (48×48 × 20 frames)</span></h2>
-          <div class="sheet-wrap">
-            <canvas class="sheet-canvas" id="sheet-canvas" width="${ATLAS_W}" height="${ATLAS_H}"></canvas>
+          <!-- 2. Parametric Rig Controls -->
+          <div class="card">
+            <h2><span>2. Base Rig &amp; Traits</span></h2>
+            <div class="field-row">
+              <div class="field">
+                <label for="inp-name">Pet Name</label>
+                <input id="inp-name" type="text" maxlength="24" />
+              </div>
+              <div class="field">
+                <label for="sel-personality">Personality</label>
+                <select id="sel-personality">
+                  <option value="velcro">Velcro Buddy (Balanced)</option>
+                  <option value="chill">Chill Loafer (Sleepy)</option>
+                  <option value="gremlin">Chaotic Gremlin (Zoomies!)</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Species Base Rig (Stardew 16-bit 48×48)</label>
+              <div class="seg-group" id="seg-species">
+                <button class="seg-btn" data-val="fluffy_dog">Fluffy Dog</button>
+                <button class="seg-btn" data-val="sleek_dog">Maple Pup</button>
+                <button class="seg-btn" data-val="cat">Cat</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Coat Pattern (Zero-Mixel Semantic Zones)</label>
+              <div class="seg-group" id="seg-pattern">
+                <button class="seg-btn" data-val="muzzle_paws">Muzzle &amp; Paws</button>
+                <button class="seg-btn" data-val="solid">Solid</button>
+                <button class="seg-btn" data-val="tuxedo">Tuxedo</button>
+                <button class="seg-btn" data-val="socks">Socks</button>
+                <button class="seg-btn" data-val="blaze">Blaze</button>
+                <button class="seg-btn" data-val="saddle">Saddle</button>
+                <button class="seg-btn" data-val="calico">Calico / Tri</button>
+                <button class="seg-btn" data-val="spotted">Spotted</button>
+                <button class="seg-btn" data-val="tabby">Tabby</button>
+              </div>
+            </div>
+
+            <div class="field">
+              <label>Accessory</label>
+              <div class="seg-group" id="seg-accessory">
+                <button class="seg-btn" data-val="none">None</button>
+                <button class="seg-btn" data-val="collar">Collar + Bell</button>
+                <button class="seg-btn" data-val="bandana">Bandana</button>
+                <button class="seg-btn" data-val="bow">Tiny Bow</button>
+                <button class="seg-btn" data-val="sprout">Leaf Sprout</button>
+              </div>
+            </div>
+
+            <div class="field" style="margin-bottom:0">
+              <label>OKLCH Auto-Shaded Palette (Dark-Theme Proof)</label>
+              <div class="color-grid">
+                <div class="color-box"><input type="color" id="col-primary" /><span>Main</span></div>
+                <div class="color-box"><input type="color" id="col-secondary" /><span>Muzzle</span></div>
+                <div class="color-box"><input type="color" id="col-marking" /><span>Marks</span></div>
+                <div class="color-box"><input type="color" id="col-eye" /><span>Eyes</span></div>
+                <div class="color-box"><input type="color" id="col-collar" /><span>Acc</span></div>
+              </div>
+            </div>
           </div>
+
+          <!-- 3. Optional Consent-Gated BYO AI Mode A -->
+          <details>
+            <summary>Optional: BYO AI Auto-Matcher (Vision → Rig Traits)</summary>
+            <div class="consent-box">
+              Privacy notice: Offline mode never sends anything over the network. Only if you click
+              <b>Auto-Match with AI</b> below will your cropped pet photo be sent directly from your
+              browser to your chosen provider using your own session-only API key.
+            </div>
+            <div class="field-row">
+              <div class="field">
+                <label for="ai-provider">Provider (Browser CORS)</label>
+                <select id="ai-provider">
+                  <option value="gemini">Google Gemini</option>
+                  <option value="openai">OpenAI Direct</option>
+                  <option value="openrouter">OpenRouter</option>
+                  <option value="anthropic">Anthropic Claude</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="ai-model">Model</label>
+                <input id="ai-model" type="text" value="gemini-2.5-flash" />
+              </div>
+            </div>
+            <div class="field">
+              <label for="ai-key">Your API Key (never saved)</label>
+              <input id="ai-key" type="password" placeholder="Paste API key..." />
+            </div>
+            <button class="btn" id="btn-ai-match" style="width:100%">Auto-Match Photo with BYO AI</button>
+            <div class="status-toast" id="ai-status"></div>
+          </details>
+
+          <!-- 4. Import Existing .petpal / Card / Custom Sheet -->
+          <details>
+            <summary>Import: Existing .petpal, Pet Card PNG, or Custom Aseprite Sheet</summary>
+            <p class="hint">
+              Load a previously exported <b>.petpal</b> or <b>Pet Trading Card PNG</b> to re-edit it,
+              or wrap any <b>288×240 (6×5 of 48×48)</b> pixel-art PNG into a <code>.petpal</code>.
+            </p>
+            <input type="file" id="import-input" accept=".petpal,image/png" hidden />
+            <button class="btn" id="btn-import-file" style="width:100%; margin-top:8px">
+              Pick .petpal / Pet Card / 288×240 PNG...
+            </button>
+          </details>
+        </section>
+
+        <section class="right-col">
+          <!-- Live Interactive Window Border Preview -->
+          <div class="card">
+            <h2>
+              <span>Live Desktop Border Preview</span>
+              <span id="lint-badge" style="color: var(--accent)">20/20 frames · crisp binary alpha</span>
+            </h2>
+            <canvas class="preview-canvas" id="preview-canvas" width="720" height="300"></canvas>
+            <div class="toolbar">
+              <div class="seg-group" id="seg-action">
+                <button class="seg-btn active" data-act="auto">Auto</button>
+                <button class="seg-btn" data-act="sit">Sit</button>
+                <button class="seg-btn" data-act="idle">Idle</button>
+                <button class="seg-btn" data-act="sleep">Sleep</button>
+                <button class="seg-btn" data-act="play">Play</button>
+                <button class="seg-btn" data-act="zoomin">Zoomies!</button>
+              </div>
+              <div class="seg-group">
+                <button class="seg-btn active" id="btn-theme">Dark UI</button>
+                <button class="seg-btn" id="btn-halo">1px Halo</button>
+                <button class="seg-btn active" data-scale="3">3×</button>
+                <button class="seg-btn" data-scale="2">2×</button>
+                <button class="seg-btn" data-scale="4">4×</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- Export Actions -->
+          <div class="card">
+            <h2><span>Export for Your ~2.3 MB Rust Runner</span></h2>
+            <div class="export-bar">
+              <button class="btn primary" id="btn-dl-petpal">Download .petpal</button>
+              <button class="btn primary" id="btn-dl-card">Download Pet Card (.png)</button>
+              <button class="btn" id="btn-copy-link">Copy Zero-Backend Share Link</button>
+              <button class="btn" id="btn-dl-atlas">Export 1× Atlas PNG (192×240)</button>
+            </div>
+            <div class="status-toast" id="export-status"></div>
+            <p class="hint">
+              Tip: Drag either the <b>.petpal</b> file OR the <b>Pet Card .png</b> straight onto your
+              running <code>petpal.exe</code> desktop buddy to swap instantly!
+            </p>
+          </div>
+
+          <!-- Full 20-frame Sprite Atlas Inspector -->
+          <div class="card">
+            <h2><span>Sprite Sheet Inspector (48×48 × 20 frames)</span></h2>
+            <div class="sheet-wrap">
+              <canvas class="sheet-canvas" id="sheet-canvas" width="${ATLAS_W}" height="${ATLAS_H}"></canvas>
+            </div>
+          </div>
+        </section>
+      </div>
+    </main>
+
+    <section class="info-grid" id="controls">
+      <div class="info-cell">
+        <h3>Desktop Controls</h3>
+        <ul class="info-list">
+          <li><b>Left-drag pet</b> — move or drop onto window/taskbar</li>
+          <li><b>Hover back &amp; forth</b> — pet for hearts</li>
+          <li><b>Double-click pet</b> — trigger zoomies</li>
+          <li><b>Middle-click pet</b> — quick-toss a pixel toy</li>
+          <li><b>Drag &amp; fling toy</b> — bounce, bat &amp; fetch loop</li>
+          <li><b>Right-click</b> — Toys, Actions, Size, Hide from Screen Share</li>
+        </ul>
+      </div>
+      <div class="info-cell">
+        <h3>Open .petpal Format</h3>
+        <p>
+          Every pet is a tiny stored-only ZIP (<code>manifest.json</code> + <code>atlas.png</code>),
+          or a shareable PNG Trading Card with an embedded <code>pPAL</code> chunk. Drop either straight
+          onto <code>petpal.exe</code> — zero accounts, zero paywalls, zero cloud lock-in.
+        </p>
+      </div>
+      <div class="info-cell">
+        <h3>Built Open Source</h3>
+        <p>
+          Pure Rust Win32 runner + zero-dependency browser Studio under the MIT license. Like having a
+          tiny pixel buddy on your taskbar? Give the repo a star!
+        </p>
+        <div style="display:flex; flex-wrap:wrap; gap:8px; margin-top:4px;">
+          <a class="pill-cta mint" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">★ Star acalexanderac/pet-pals</a>
+          <a class="pill-cta outline" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">Releases</a>
         </div>
-      </section>
-    </div>
+      </div>
+    </section>
+
+    <footer class="foot-bar">
+      <span>PET PALS · MIT LICENSE · ZERO TELEMETRY</span>
+      <span>100% LOCAL STUDIO · RUST WIN32 RUNNER (~2.3 MB RAM)</span>
+    </footer>
   </div>
 `;
 
@@ -815,4 +940,69 @@ importInput.addEventListener('change', async () => {
   }
 });
 
+// Live animated hero mascot tile (always mirrors the active Studio pet!)
+const heroCanvas = document.querySelector<HTMLCanvasElement>('#hero-canvas')!;
+const heroCtx = heroCanvas.getContext('2d')!;
+const heroTile = document.querySelector<HTMLDivElement>('#hero-mascot-tile')!;
+const heroPetName = document.querySelector<HTMLSpanElement>('#hero-pet-name')!;
+const heroPetState = document.querySelector<HTMLSpanElement>('#hero-pet-state')!;
+
+const HERO_ACTIONS: ActionKind[] = ['sit', 'play', 'zoomin', 'idle'];
+let heroActionIdx = 0;
+let heroFrameStep = 0;
+let heroLastMs = 0;
+const heroCellTmp = document.createElement('canvas');
+heroCellTmp.width = 48;
+heroCellTmp.height = 48;
+const heroCellCtx = heroCellTmp.getContext('2d')!;
+
+heroTile.addEventListener('click', () => {
+  heroActionIdx = (heroActionIdx + 1) % HERO_ACTIONS.length;
+  heroFrameStep = 0;
+  heroLastMs = 0;
+  heroPetState.textContent = HERO_ACTIONS[heroActionIdx].toUpperCase();
+});
+
+document.querySelectorAll<HTMLButtonElement>('#hero-pet-tabs .hero-pet-tab').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('#hero-pet-tabs .hero-pet-tab').forEach((b) => b.classList.remove('active'));
+    btn.classList.add('active');
+    const id = `#btn-preset-${btn.dataset.preset}`;
+    document.querySelector<HTMLButtonElement>(id)?.click();
+  });
+});
+
+function renderHeroFrame(now: number) {
+  const actKey = HERO_ACTIONS[heroActionIdx];
+  const spec = baked.manifest.actions[actKey] ?? baked.manifest.actions.sit;
+  const ms = Array.isArray(spec.ms) ? spec.ms[heroFrameStep % spec.ms.length] : spec.ms;
+  if (now - heroLastMs >= ms) {
+    heroLastMs = now;
+    heroFrameStep = (heroFrameStep + 1) % spec.frames.length;
+  }
+
+  const frameIdx = spec.frames[heroFrameStep % spec.frames.length];
+  const cols = baked.manifest.sprite.columns;
+  const col = frameIdx % cols;
+  const row = Math.floor(frameIdx / cols);
+  const cw = baked.manifest.sprite.cell[0];
+  const ch = baked.manifest.sprite.cell[1];
+
+  const imgData = heroCellCtx.createImageData(cw, ch);
+  for (let y = 0; y < ch; y++) {
+    const srcOff = ((row * ch + y) * baked.width + col * cw) * 4;
+    imgData.data.set(baked.rgba.subarray(srcOff, srcOff + cw * 4), y * cw * 4);
+  }
+  heroCellCtx.putImageData(imgData, 0, 0);
+
+  heroCtx.clearRect(0, 0, heroCanvas.width, heroCanvas.height);
+  heroCtx.imageSmoothingEnabled = false;
+  const gallopHop = actKey === 'zoomin' ? [0, -3, -1, 0][heroFrameStep % 4] * 5 : 0;
+  heroCtx.drawImage(heroCellTmp, 0, 0, cw, ch, 0, gallopHop, heroCanvas.width, heroCanvas.height);
+  heroPetName.textContent = (recipe.name || 'MOCHI').toUpperCase();
+
+  requestAnimationFrame(renderHeroFrame);
+}
+
 syncAll();
+requestAnimationFrame(renderHeroFrame);
