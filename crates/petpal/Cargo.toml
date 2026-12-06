@@ -7,4 +7,4 @@ license.workspace = true
 [dependencies]
 petpal-core = { path = "../petpal-core" }
 petpal-win = { path = "../petpal-win" }
-png = { version = "0.17", default-features = false }
+png = { version = "0.18", default-features = false }
