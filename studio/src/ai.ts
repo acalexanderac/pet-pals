@@ -85,10 +85,13 @@ export async function matchPetWithByoAi(req: AiMatchRequest): Promise<Partial<Pe
   const mime = req.photoDataUrl.match(/^data:(image\/[a-zA-Z0-9+.-]+);/)?.[1] ?? 'image/jpeg';
 
   if (req.provider === 'gemini') {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(req.model)}:generateContent?key=${encodeURIComponent(key)}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(req.model)}:generateContent`;
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': key,
+      },
       body: JSON.stringify({
         contents: [
           {

@@ -304,7 +304,9 @@ pub fn decode_png_premul(raw: &[u8]) -> Result<Atlas, FormatError> {
         return Err(FormatError::TooLarge("atlas dimensions exceed 512x512"));
     }
 
-    let mut decoder = png::Decoder::new(Cursor::new(raw));
+    let mut limits = png::Limits::default();
+    limits.bytes = 2 * 1024 * 1024;
+    let mut decoder = png::Decoder::new_with_limits(Cursor::new(raw), limits);
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
     let mut reader = decoder
         .read_info()
@@ -471,21 +473,42 @@ pub fn parse_stored_zip(bytes: &[u8]) -> Result<HashMap<&str, &[u8]>, FormatErro
             bytes[pos + 45],
         ]) as usize;
 
-        let name_end = pos + 46 + name_len;
-        if name_end + extra_len + comment_len > cd_off + cd_size {
+        let name_end = pos
+            .checked_add(46)
+            .and_then(|v| v.checked_add(name_len))
+            .ok_or(FormatError::InvalidContainer("CD entry overflow"))?;
+        let next_cd = name_end
+            .checked_add(extra_len)
+            .and_then(|v| v.checked_add(comment_len))
+            .ok_or(FormatError::InvalidContainer("CD entry overflow"))?;
+        if next_cd > cd_off + cd_size {
             return Err(FormatError::InvalidContainer("truncated CD entry"));
         }
         let name = std::str::from_utf8(&bytes[pos + 46..name_end])
             .map_err(|_| FormatError::InvalidContainer("non-UTF8 entry name"))?;
-        pos = name_end + extra_len + comment_len;
+        if name.is_empty()
+            || name.contains("..")
+            || name.starts_with('/')
+            || name.starts_with('\\')
+            || name.contains(':')
+        {
+            return Err(FormatError::InvalidContainer("unsafe ZIP entry name"));
+        }
+        pos = next_cd;
 
         // Read local file header to find exact payload slice.
-        if lfh_off + 30 > bytes.len() || &bytes[lfh_off..lfh_off + 4] != b"PK\x03\x04" {
+        let lfh_hdr_end = lfh_off
+            .checked_add(30)
+            .ok_or(FormatError::InvalidContainer("LFH offset overflow"))?;
+        if lfh_hdr_end > bytes.len() || &bytes[lfh_off..lfh_off + 4] != b"PK\x03\x04" {
             return Err(FormatError::InvalidContainer("bad local file header"));
         }
         let lfh_name_len = u16::from_le_bytes([bytes[lfh_off + 26], bytes[lfh_off + 27]]) as usize;
         let lfh_extra_len = u16::from_le_bytes([bytes[lfh_off + 28], bytes[lfh_off + 29]]) as usize;
-        let data_start = lfh_off + 30 + lfh_name_len + lfh_extra_len;
+        let data_start = lfh_hdr_end
+            .checked_add(lfh_name_len)
+            .and_then(|v| v.checked_add(lfh_extra_len))
+            .ok_or(FormatError::InvalidContainer("entry data offset overflow"))?;
         let data_end = data_start
             .checked_add(comp_size)
             .ok_or(FormatError::InvalidContainer("entry data overflow"))?;

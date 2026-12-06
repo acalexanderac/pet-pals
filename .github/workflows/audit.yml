@@ -1,0 +1,76 @@
+# Security & dependency audit: runs weekly, on lockfile/manifest PRs, and on manual dispatch.
+name: Security Audit
+
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  pull_request:
+    paths:
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "crates/**/Cargo.toml"
+      - "studio/package.json"
+      - "studio/bun.lock"
+      - ".github/workflows/**"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  rust-audit:
+    name: Cargo Security Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: rustsec/audit-check@v2
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+  studio-audit:
+    name: Studio Dependency Audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Verify zero runtime npm dependencies
+        run: |
+          bun -e '
+            const pkg = await Bun.file("package.json").json();
+            if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+              console.error("studio/package.json must have zero runtime dependencies:", pkg.dependencies);
+              process.exit(1);
+            }
+          '
+
+      - name: Run Bun audit (high/critical)
+        run: bun audit --audit-level=high
+
+  invariants-check:
+    name: Desktop Privacy & Safety Scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Scan desktop crates for forbidden network/WebView dependencies or APIs
+        run: |
+          if grep -rnE "(reqwest|ureq|hyper|tokio|wry|webview2|tauri|wgpu|egui|WinHttp|WinInet|WSASocket|UrlDownloadToFile)" crates/; then
+            echo "::error::Forbidden network or heavy runtime reference detected in crates/"
+            exit 1
+          fi
+          echo "Desktop offline & lightweight invariants verified."

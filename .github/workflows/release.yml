@@ -1,9 +1,22 @@
+# Stable releases: tag vX.Y.Z on `main` (e.g. v0.1.0).
+# Pre-releases: tag vX.Y.Z-alpha.1 / vX.Y.Z-rc.1 on `prerelease` or `main` (marked prerelease automatically).
 name: Release
 
 on:
   push:
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v0.1.0-alpha.1 or v0.1.0)"
+        required: true
+        type: string
+      prerelease:
+        description: "Mark as pre-release"
+        required: false
+        default: true
+        type: boolean
 
 permissions:
   contents: write
@@ -12,8 +25,38 @@ jobs:
   release-windows:
     name: Build & Publish Windows Release
     runs-on: windows-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve tag & release channel
+        id: meta
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch") {
+            $tag = "${{ inputs.tag }}"
+            $isPre = ("${{ inputs.prerelease }}" -eq "true") -or ($tag -match "-")
+          } else {
+            $tag = "${{ github.ref_name }}"
+            $isPre = $tag -match "-"
+          }
+          if ($tag -notmatch "^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$") {
+            Write-Error "Invalid release tag '$tag'. Expected semver like v0.1.0 or v0.1.0-alpha.1"
+            exit 1
+          }
+          # Stable releases (no hyphen) must point to a commit on origin/main.
+          if (-not $isPre) {
+            git merge-base --is-ancestor HEAD origin/main
+            if ($LASTEXITCODE -ne 0) {
+              Write-Error "Stable release tag '$tag' must be cut from main! Use a pre-release tag (e.g. $tag-rc.1) for non-main commits."
+              exit 1
+            }
+          }
+          "tag=$tag" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "prerelease=$($isPre.ToString().ToLower())" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -30,7 +73,7 @@ jobs:
       - name: Package release archive and SHA-256 checksums
         shell: pwsh
         run: |
-          $tag = "${{ github.ref_name }}"
+          $tag = "${{ steps.meta.outputs.tag }}"
           $stage = "release-stage"
           New-Item -ItemType Directory -Path "$stage/pets" -Force | Out-Null
           Copy-Item target/release/petpal.exe "$stage/"
@@ -44,6 +87,8 @@ jobs:
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.meta.outputs.tag }}
+          prerelease: ${{ steps.meta.outputs.prerelease == 'true' }}
           generate_release_notes: true
           files: |
             pet-pals-*-windows-x86_64.zip

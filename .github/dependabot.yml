@@ -11,7 +11,7 @@ updates:
       cargo:
         patterns: ["*"]
 
-  - package-ecosystem: npm
+  - package-ecosystem: bun
     directory: /studio
     schedule:
       interval: weekly
