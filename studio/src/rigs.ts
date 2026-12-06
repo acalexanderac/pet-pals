@@ -161,46 +161,121 @@ function colorForToken(
   }
 }
 
+interface NeckAnchor {
+  x: number;
+  y: number;
+  halfW: number;
+  front?: boolean;
+}
+
+// Hand-verified per-species, per-(row, col) neck crease anchors on the 48x48 Stardew rigs.
+// `null` intentionally hides neckwear on tucked Sleep (row 2) and low Play Bow frames.
+const NECK_ANCHORS: Record<PetRecipe['species'], (NeckAnchor | null)[][]> = {
+  fluffy_dog: [
+    // Row 0: Sit (front)
+    [
+      { x: 22, y: 27, halfW: 5, front: true },
+      { x: 22, y: 27, halfW: 5, front: true },
+      { x: 22, y: 27, halfW: 5, front: true },
+      { x: 23, y: 27, halfW: 5, front: true },
+    ],
+    // Row 1: Idle (side, facing right)
+    [
+      { x: 33, y: 30, halfW: 4 },
+      { x: 33, y: 30, halfW: 4 },
+      { x: 33, y: 30, halfW: 4 },
+      { x: 33, y: 30, halfW: 4 },
+    ],
+    // Row 2: Sleep (curled)
+    [null, null, null, null],
+    // Row 3: Play (cols 0-1 Play Bow, cols 2-3 happy hop)
+    [null, null, { x: 32, y: 31, halfW: 4 }, { x: 32, y: 31, halfW: 4 }],
+    // Row 4: Gallop/Run
+    [
+      { x: 33, y: 33, halfW: 4 },
+      { x: 32, y: 34, halfW: 3 },
+      { x: 33, y: 34, halfW: 3 },
+      { x: 32, y: 34, halfW: 3 },
+    ],
+  ],
+  sleek_dog: [
+    // Row 0: Sit (front)
+    [
+      { x: 22, y: 26, halfW: 5, front: true },
+      { x: 22, y: 26, halfW: 5, front: true },
+      { x: 22, y: 26, halfW: 5, front: true },
+      { x: 22, y: 27, halfW: 4, front: true },
+    ],
+    // Row 1: Idle (side, facing right)
+    [
+      { x: 33, y: 30, halfW: 4 },
+      { x: 33, y: 30, halfW: 4 },
+      { x: 33, y: 30, halfW: 4 },
+      { x: 33, y: 30, halfW: 4 },
+    ],
+    // Row 2: Sleep (curled)
+    [null, null, null, null],
+    // Row 3: Play (cols 0-1 Play Bow, cols 2-3 happy hop)
+    [null, null, { x: 32, y: 30, halfW: 4 }, { x: 32, y: 31, halfW: 4 }],
+    // Row 4: Gallop/Run
+    [
+      { x: 33, y: 32, halfW: 3 },
+      { x: 33, y: 31, halfW: 3 },
+      { x: 31, y: 32, halfW: 3 },
+      { x: 33, y: 33, halfW: 3 },
+    ],
+  ],
+  cat: [
+    // Row 0: Sit (front)
+    [
+      { x: 22, y: 30, halfW: 4, front: true },
+      { x: 22, y: 30, halfW: 4, front: true },
+      { x: 22, y: 30, halfW: 4, front: true },
+      { x: 23, y: 29, halfW: 4, front: true },
+    ],
+    // Row 1: Idle (side, facing right)
+    [
+      { x: 31, y: 31, halfW: 4 },
+      { x: 31, y: 31, halfW: 4 },
+      { x: 31, y: 31, halfW: 4 },
+      { x: 31, y: 31, halfW: 4 },
+    ],
+    // Row 2: Sleep (curled)
+    [null, null, null, null],
+    // Row 3: Play (col 0 Play Bow crouch, cols 1-3 hop/wave)
+    [
+      null,
+      { x: 32, y: 29, halfW: 3 },
+      { x: 29, y: 29, halfW: 3 },
+      { x: 29, y: 28, halfW: 3 },
+    ],
+    // Row 4: Gallop/Run
+    [
+      { x: 31, y: 34, halfW: 3 },
+      { x: 33, y: 33, halfW: 3 },
+      { x: 31, y: 35, halfW: 3 },
+      { x: 33, y: 34, halfW: 3 },
+    ],
+  ],
+};
+
 /**
  * Stamp cute pixel accessories (`sprout`, `bow`, `collar`, `bandana`) onto each 48x48 frame
- * using the frame's detected head-crown anchor!
+ * using head-crown detection for headwear and verified per-frame neck anchors for neckwear.
  */
 function stampCellAccessory(
   rgba: Uint8ClampedArray,
   atlasW: number,
   ox: number,
   oy: number,
+  row: number,
+  col: number,
+  species: PetRecipe['species'],
   tokens: Uint8Array,
   acc: AccessoryId,
   collarRamp: CoatRamp,
 ) {
   if (acc === 'none') return;
-
-  // Find top-most opaque pixel band in the upper half of the cell (head crown!)
-  let minY = CELL_H;
-  let sumTopX = 0;
-  let cntTop = 0;
-  let minX = CELL_W;
-  let maxX = 0;
-  for (let y = 0; y < CELL_H; y++) {
-    for (let x = 0; x < CELL_W; x++) {
-      if (tokens[(oy + y) * atlasW + (ox + x)] !== 0) {
-        if (y < minY) minY = y;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-      }
-    }
-  }
-  if (minY >= CELL_H) return;
-  for (let y = minY; y <= Math.min(CELL_H - 1, minY + 4); y++) {
-    for (let x = 0; x < CELL_W; x++) {
-      if (tokens[(oy + y) * atlasW + (ox + x)] !== 0) {
-        sumTopX += x;
-        cntTop++;
-      }
-    }
-  }
-  const cx = cntTop > 0 ? Math.round(sumTopX / cntTop) : Math.round((minX + maxX) / 2);
 
   const put = (x: number, y: number, rgb: RGB) => {
     if (x < 0 || y < 0 || x >= CELL_W || y >= CELL_H) return;
@@ -211,9 +286,91 @@ function stampCellAccessory(
     rgba[di + 3] = 255;
   };
 
+  const isCoat = (x: number, y: number): boolean => {
+    if (x < 0 || y < 0 || x >= CELL_W || y >= CELL_H) return false;
+    return tokens[(oy + y) * atlasW + (ox + x)] >= 4;
+  };
+
+  if (acc === 'collar' || acc === 'bandana') {
+    const anchor = NECK_ANCHORS[species]?.[row]?.[col];
+    if (!anchor) return;
+    const { x: neckX, y: ny, halfW, front } = anchor;
+
+    let placed = 0;
+    for (let dx = -halfW; dx <= halfW; dx++) {
+      const x = neckX + dx;
+      // Slight natural 1px curve at back of neck on side profile so it wraps rather than floats flat.
+      const yOff = !front && dx <= -halfW + 1 ? -1 : 0;
+      const py = ny + yOff;
+      if (!isCoat(x, py)) continue;
+      put(x, py, collarRamp.light);
+      if (isCoat(x, py + 1)) put(x, py + 1, collarRamp.base);
+      placed++;
+    }
+
+    if (placed < 2) return;
+
+    if (acc === 'collar') {
+      // Hang the tiny gold bell centered on front view, or under the front throat on side profile.
+      const bellX = front ? neckX : neckX + Math.max(1, halfW - 2);
+      const bellY = ny + 2;
+      if (isCoat(bellX, bellY) || isCoat(bellX, bellY - 1)) {
+        put(bellX, bellY, { r: 248, g: 212, b: 96 });
+        if (isCoat(bellX + 1, bellY)) put(bellX + 1, bellY, { r: 216, g: 164, b: 54 });
+      }
+    } else {
+      // Triangular kerchief drop neatly tucked under the collar line.
+      const tipX = front ? neckX : neckX + Math.max(1, halfW - 2);
+      for (let dx = -2; dx <= 2; dx++) {
+        if (isCoat(tipX + dx, ny + 2)) {
+          put(tipX + dx, ny + 2, Math.abs(dx) === 2 ? collarRamp.shadow : collarRamp.base);
+        }
+      }
+      for (let dx = -1; dx <= 1; dx++) {
+        if (isCoat(tipX + dx, ny + 3)) {
+          put(tipX + dx, ny + 3, dx === 0 ? collarRamp.base : collarRamp.shadow);
+        }
+      }
+      if (isCoat(tipX, ny + 4)) {
+        put(tipX, ny + 4, collarRamp.shadow);
+      }
+    }
+    return;
+  }
+
+  // Headwear (`sprout`, `bow`): restrict scan to the head region so high curled tails (e.g. Play Bow)
+  // are never mistaken for the head!
+  const isFront = row === 0 || row === 2;
+  const searchMinX = isFront ? 14 : 23;
+  const searchMaxX = isFront ? 34 : 44;
+
+  let headTopY = CELL_H;
+  for (let y = 0; y < CELL_H; y++) {
+    for (let x = searchMinX; x <= searchMaxX; x++) {
+      if (tokens[(oy + y) * atlasW + (ox + x)] !== 0) {
+        headTopY = y;
+        break;
+      }
+    }
+    if (headTopY < CELL_H) break;
+  }
+  if (headTopY >= CELL_H) return;
+
+  let sumTopX = 0;
+  let cntTop = 0;
+  for (let y = headTopY; y <= Math.min(CELL_H - 1, headTopY + 5); y++) {
+    for (let x = searchMinX; x <= searchMaxX; x++) {
+      if (tokens[(oy + y) * atlasW + (ox + x)] !== 0) {
+        sumTopX += x;
+        cntTop++;
+      }
+    }
+  }
+  const headCx = cntTop > 0 ? Math.round(sumTopX / cntTop) : isFront ? 24 : 32;
+
   const ol = collarRamp.outline;
   if (acc === 'sprout') {
-    const sy = Math.max(3, minY);
+    const sy = Math.max(4, headTopY);
     // Tiny crisp outlined leaf sprout on crown!
     const art = [
       '..oo..oo.',
@@ -234,11 +391,11 @@ function stampCellAccessory(
               : ch === 'L'
                 ? { r: 108, g: 204, b: 86 }
                 : { r: 162, g: 236, b: 124 };
-        put(cx - 4 + c, sy - 4 + r, rgb);
+        put(headCx - 4 + c, sy - 4 + r, rgb);
       }
     }
   } else if (acc === 'bow') {
-    const by = Math.max(2, minY);
+    const by = Math.max(2, headTopY);
     const art = [
       '.oo...oo.',
       'oLLoooLLo',
@@ -258,26 +415,8 @@ function stampCellAccessory(
               : ch === 'H'
                 ? collarRamp.highlight
                 : collarRamp.base;
-        put(cx - 4 + c, by - 2 + r, rgb);
+        put(headCx - 4 + c, by - 2 + r, rgb);
       }
-    }
-  } else if (acc === 'collar' || acc === 'bandana') {
-    // Draw collar / bandana neatly across the neck band (~54% down from head crown to feet)
-    const ny = Math.min(CELL_H - 6, minY + Math.round((44 - minY) * 0.52));
-    for (let dx = -5; dx <= 5; dx++) {
-      const x = cx + dx;
-      if (x < 0 || x >= CELL_W) continue;
-      if (tokens[(oy + ny) * atlasW + (ox + x)] === 0) continue;
-      put(x, ny, collarRamp.light);
-      put(x, ny + 1, collarRamp.base);
-      if (acc === 'bandana' && Math.abs(dx) <= 3) {
-        put(x, ny + 2, collarRamp.base);
-        if (Math.abs(dx) <= 1) put(x, ny + 3, collarRamp.shadow);
-      }
-    }
-    if (acc === 'collar') {
-      put(cx, ny + 2, { r: 248, g: 212, b: 96 });
-      put(cx + 1, ny + 2, { r: 216, g: 164, b: 54 });
     }
   }
 }
@@ -337,10 +476,7 @@ export function bakePet(recipe: PetRecipe): BakedPet {
         }
       }
 
-      // Skip neck collar/bandana on curled Sleep row (row 2) so it doesn't sit across the sleeping back
-      if (!(row === 2 && (recipe.accessory === 'collar' || recipe.accessory === 'bandana'))) {
-        stampCellAccessory(rgba, ATLAS_W, ox, oy, tokens, recipe.accessory, collar);
-      }
+      stampCellAccessory(rgba, ATLAS_W, ox, oy, row, col, recipe.species, tokens, recipe.accessory, collar);
     }
   }
 

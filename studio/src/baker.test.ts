@@ -73,4 +73,74 @@ describe('Pet Pals Studio Baker', () => {
       expect(baked.manifest.name).toBe(preset.recipe.name);
     }
   });
+
+  test('collars and bandanas anchor cleanly to the neck (never on tail/rump or across mouth)', () => {
+    const speciesList: SpeciesId[] = ['fluffy_dog', 'sleek_dog', 'cat'];
+    for (const species of speciesList) {
+      const base = bakePet({
+        ...DEFAULT_RECIPE,
+        species,
+        pattern: 'solid',
+        primaryHex: '#f4f6fa',
+        secondaryHex: '#f4f6fa',
+        markingHex: '#f4f6fa',
+        accessory: 'none',
+      });
+      const collared = bakePet({
+        ...DEFAULT_RECIPE,
+        species,
+        pattern: 'solid',
+        primaryHex: '#f4f6fa',
+        secondaryHex: '#f4f6fa',
+        markingHex: '#f4f6fa',
+        accessory: 'collar',
+        collarHex: '#ff4f6d',
+      });
+
+      const diffPixelsInCell = (row: number, col: number) => {
+        const pts: Array<{ x: number; y: number }> = [];
+        const ox = col * 48;
+        const oy = row * 48;
+        for (let y = 0; y < 48; y++) {
+          for (let x = 0; x < 48; x++) {
+            const i = ((oy + y) * ATLAS_W + (ox + x)) * 4;
+            if (
+              base.rgba[i] !== collared.rgba[i] ||
+              base.rgba[i + 1] !== collared.rgba[i + 1] ||
+              base.rgba[i + 2] !== collared.rgba[i + 2]
+            ) {
+              pts.push({ x, y });
+            }
+          }
+        }
+        return pts;
+      };
+
+      // Sleep (row 2) and Play Bow (row 3 col 0) hide neckwear cleanly
+      for (let col = 0; col < 4; col++) {
+        expect(diffPixelsInCell(2, col).length).toBe(0);
+      }
+      expect(diffPixelsInCell(3, 0).length).toBe(0);
+
+      // Side-profile Idle (row 1): collar must sit below the chin (y >= 29) and on the head/neck half (x >= 24)
+      for (let col = 0; col < 4; col++) {
+        const pts = diffPixelsInCell(1, col);
+        expect(pts.length).toBeGreaterThanOrEqual(6);
+        for (const p of pts) {
+          expect(p.x).toBeGreaterThanOrEqual(24);
+          expect(p.y).toBeGreaterThanOrEqual(29);
+        }
+      }
+
+      // Gallop (row 4): collar must sit on neck/chest (x >= 24, y >= 30)
+      for (let col = 0; col < 4; col++) {
+        const pts = diffPixelsInCell(4, col);
+        expect(pts.length).toBeGreaterThanOrEqual(6);
+        for (const p of pts) {
+          expect(p.x).toBeGreaterThanOrEqual(24);
+          expect(p.y).toBeGreaterThanOrEqual(30);
+        }
+      }
+    }
+  });
 });
