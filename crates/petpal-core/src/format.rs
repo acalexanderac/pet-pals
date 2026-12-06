@@ -317,7 +317,10 @@ pub fn decode_png_premul(raw: &[u8]) -> Result<Atlas, FormatError> {
         return Err(FormatError::TooLarge("atlas dimensions exceed 512x512"));
     }
 
-    let mut buf = vec![0u8; reader.output_buffer_size()];
+    let buf_size = reader
+        .output_buffer_size()
+        .ok_or(FormatError::TooLarge("PNG output buffer overflow"))?;
+    let mut buf = vec![0u8; buf_size];
     let out = reader
         .next_frame(&mut buf)
         .map_err(|e| FormatError::InvalidPng(e.to_string()))?;

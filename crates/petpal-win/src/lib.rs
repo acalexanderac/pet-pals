@@ -12,9 +12,10 @@ use petpal_core::{
     PetBundle, PointerEv, PxPoint, Rect, ScaleMode, ToyKind, WinInfo, WinState,
 };
 use windows_sys::Win32::Foundation::{
-    BOOL, COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
+    COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
     RECT, SIZE, WPARAM,
 };
+use windows_sys::core::BOOL;
 use windows_sys::Win32::Graphics::Dwm::{
     DWMWA_CLOAKED, DWMWA_EXTENDED_FRAME_BOUNDS, DwmGetWindowAttribute,
 };
