@@ -367,8 +367,7 @@ select:focus {
   display: block;
   margin: 0 auto;
   image-rendering: pixelated;
-  width: 576px;
-  height: 480px;
+  width: 384px;
   max-width: 100%;
   height: auto;
 }

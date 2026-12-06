@@ -18,6 +18,10 @@ pub struct Shelf {
     pub max_x: i32,
     /// Physical Y coordinate of the perch surface line (top edge of window, or taskbar top).
     pub surface_y: i32,
+    /// Physical work area of the monitor hosting this shelf (used to guarantee on-screen clamping).
+    pub monitor_work: Rect,
+    /// Full physical monitor rect hosting this shelf.
+    pub monitor_rect: Rect,
     /// Effective monitor DPI at this shelf.
     pub dpi: u32,
 }
@@ -36,9 +40,17 @@ pub fn resolve_scale(mode: ScaleMode, dpi: u32, cell_h: u32) -> u32 {
 }
 
 /// Convert a foot position in physical screen space into the top-left origin of the 64x64 scaled canvas.
-pub fn foot_to_canvas_origin(foot: PxPoint, anchor: AnchorSpec, scale: u32) -> PxPoint {
+/// On the taskbar (`apply_sink = false`), paws stand flush on top of the bar; on window borders
+/// (`apply_sink = true`), paws drape cleanly over the border by `anchor.sink` pixels.
+pub fn foot_to_canvas_origin(
+    foot: PxPoint,
+    anchor: AnchorSpec,
+    scale: u32,
+    apply_sink: bool,
+) -> PxPoint {
+    let sink = if apply_sink { anchor.sink } else { 0 };
     let foot_in_canvas_x = (CELL_OFFSET_X + anchor.foot[0]) * scale as i32;
-    let foot_in_canvas_y = (CELL_OFFSET_Y + anchor.foot[1] - anchor.sink) * scale as i32;
+    let foot_in_canvas_y = (CELL_OFFSET_Y + anchor.foot[1] + 1 - sink) * scale as i32;
     PxPoint {
         x: foot.x - foot_in_canvas_x,
         y: foot.y - foot_in_canvas_y,
@@ -86,20 +98,28 @@ pub fn solve_shelf(
                 let headroom_needed = ((cell_h as i32 * 55) / 100) * scale as i32;
                 let headroom = win.frame.top - mon.work.top;
 
-                // Keep inside Win11 rounded corners (~12 DIP) and away from Min/Max/Close (~150 DIP).
+                // Keep inside Win11 rounded corners (~12 DIP), away from Min/Max/Close (~152 DIP),
+                // AND strictly inside the monitor's visible work area so the pet NEVER walks off-screen!
                 let corner_px = (12 * mon.dpi as i32) / 96;
                 let caption_btns_px = (152 * mon.dpi as i32) / 96;
-                let half_pet = pet_w_px / 2;
+                let half_canvas = ((CANVAS_W * scale) / 2) as i32;
 
-                let min_x = win.frame.left + corner_px + half_pet;
-                let max_x = win.frame.right - caption_btns_px - half_pet;
+                let min_x = (win.frame.left + corner_px + half_canvas)
+                    .max(mon.work.left + half_canvas);
+                let max_x = (win.frame.right - caption_btns_px - half_canvas)
+                    .min(mon.work.right - half_canvas);
 
-                if headroom >= headroom_needed && max_x - min_x >= half_pet {
+                if headroom >= headroom_needed
+                    && win.frame.top <= mon.work.bottom
+                    && max_x - min_x >= pet_w_px / 2
+                {
                     return Shelf {
                         kind: ShelfKind::Window(win.id),
                         min_x,
                         max_x,
                         surface_y: win.frame.top,
+                        monitor_work: mon.work,
+                        monitor_rect: mon.rect,
                         dpi: mon.dpi,
                     };
                 }
@@ -113,19 +133,24 @@ pub fn solve_shelf(
         .or_else(|| preferred_point.and_then(|p| monitor_for_point(monitors, p)))
         .unwrap_or(default_mon);
     let scale = resolve_scale(scale_mode, mon.dpi, cell_h);
-    let half_pet = ((cell_w * scale) / 2) as i32;
-    let margin = (16 * mon.dpi as i32) / 96;
+    let half_canvas = ((CANVAS_W * scale) / 2) as i32;
+    let margin = (12 * mon.dpi as i32) / 96;
     let surface_y = if mon.work.bottom < mon.rect.bottom {
         mon.work.bottom
     } else {
         mon.rect.bottom
     };
 
+    let min_x = mon.work.left + margin + half_canvas;
+    let max_x = (mon.work.right - margin - half_canvas).max(min_x);
+
     Shelf {
         kind: ShelfKind::Taskbar,
-        min_x: mon.work.left + margin + half_pet,
-        max_x: (mon.work.right - margin - half_pet).max(mon.work.left + margin + half_pet),
+        min_x,
+        max_x,
         surface_y,
+        monitor_work: mon.work,
+        monitor_rect: mon.rect,
         dpi: mon.dpi,
     }
 }

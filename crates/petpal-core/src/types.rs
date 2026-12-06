@@ -165,6 +165,8 @@ pub enum MenuCmd {
     ToggleHalo,
     TogglePaused,
     Shoo,
+    ThrowToy(crate::toy::ToyKind),
+    ClearToy,
     ResetDefaultPet,
 }
 
@@ -178,6 +180,7 @@ pub enum Event {
     TargetDragEnd { now_ms: u64 },
     DisplaysChanged { now_ms: u64 },
     Pointer { now_ms: u64, ev: PointerEv },
+    ToyPointer { now_ms: u64, ev: PointerEv },
     Menu { now_ms: u64, cmd: MenuCmd },
     SystemSuspended { suspended: bool, now_ms: u64 },
 }
@@ -193,6 +196,8 @@ pub struct Out {
     pub opacity: u8,
     pub click_through_all: bool,
     pub capture_excluded: bool,
+    /// Optional interactive desktop toy window output.
+    pub toy: crate::toy::ToyOut,
     /// Milliseconds until the next timer wakeup, or `None` when completely asleep (0 wakeups).
     pub next_wake_ms: Option<u32>,
 }

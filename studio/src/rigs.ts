@@ -1,286 +1,375 @@
-import { buildCoatRamp, hexToRgb, readableEyeColors, type CoatRamp, type RGB } from './color';
+import { buildCoatRamp, type CoatRamp, type RGB } from './color';
 import {
-  ATLAS_H,
-  ATLAS_W,
-  CELL_H,
-  CELL_W,
-  COLS,
-  isCoatZone,
-  SemanticCell,
-  Shade,
-  Zone,
-} from './rigs/canvas';
-import { drawCatIdle, drawCatPlay, drawCatSit, drawCatSleep, drawCatZoomin } from './rigs/cat';
-import { drawDogIdle, drawDogPlay, drawDogSit, drawDogSleep, drawDogZoomin } from './rigs/dog';
-import type { BakedPet, BakeLintReport, PatternId, PetManifest, PetRecipe } from './types';
+  getStardewTokens,
+  STARDEW_ATLAS_H,
+  STARDEW_ATLAS_W,
+  STARDEW_CELL_H,
+  STARDEW_CELL_W,
+  STARDEW_COLS,
+  STARDEW_ROWS,
+} from './rigs/stardewData';
+import type { AccessoryId, BakedPet, BakeLintReport, PatternId, PetManifest, PetRecipe } from './types';
 
-export { ATLAS_H, ATLAS_W, CELL_H, CELL_W, COLS } from './rigs/canvas';
+export const CELL_W = STARDEW_CELL_W;
+export const CELL_H = STARDEW_CELL_H;
+export const COLS = STARDEW_COLS;
+export const ROWS = STARDEW_ROWS;
+export const ATLAS_W = STARDEW_ATLAS_W; // 192
+export const ATLAS_H = STARDEW_ATLAS_H; // 240
 
 type Role = 'primary' | 'secondary' | 'marking';
 
-function roleForPixel(pattern: PatternId, z: Zone, x: number, y: number): Role {
-  if (pattern === 'calico') {
-    if (
-      z === Zone.Muzzle ||
-      z === Zone.Chest ||
-      z === Zone.Belly ||
-      z === Zone.Paw ||
-      z === Zone.Blaze
-    ) {
-      return 'primary';
-    }
-    if (z === Zone.Ear) {
-      return x < 24 ? 'secondary' : 'marking';
-    }
-    if (z === Zone.Tail) return 'marking';
-    if (z === Zone.TailTip) return 'secondary';
-    if (z === Zone.Crown || z === Zone.Face) {
-      if (x < 21 && y < 34) return 'secondary';
-      if (x > 26 && y < 34) return 'marking';
-      return 'primary';
-    }
-    if (z === Zone.Back || z === Zone.Flank) {
-      const inOrangePatch =
-        (x >= 13 && x <= 21 && y >= 28 && y <= 38) ||
-        (x >= 29 && x <= 37 && y >= 33 && y <= 41);
-      const inDarkPatch =
-        (x >= 21 && x <= 29 && y >= 29 && y <= 39) ||
-        (x >= 11 && x <= 16 && y >= 36 && y <= 42);
-      if (inDarkPatch) return 'marking';
-      if (inOrangePatch) return 'secondary';
-      return 'primary';
+function chooseRoleForStardewPixel(
+  pattern: PatternId,
+  token: number,
+  lx: number,
+  ly: number,
+  species: PetRecipe['species'],
+): Role {
+  const isNativeSecondary = token >= 8 && token <= 10;
+
+  if (pattern === 'solid') {
+    return 'primary';
+  }
+
+  if (pattern === 'muzzle_paws') {
+    if (isNativeSecondary) return 'secondary';
+    // On Cat (which has uniform cream base tokens 4..7), gently tint paws & lower muzzle!
+    if (species === 'cat' && (ly >= 41 || (ly >= 22 && ly <= 29 && lx >= 18 && lx <= 30))) {
+      return 'secondary';
     }
     return 'primary';
   }
 
-  if (
-    pattern === 'spotted' &&
-    (z === Zone.Back || z === Zone.Flank || z === Zone.Ear || z === Zone.Crown || z === Zone.Tail)
-  ) {
+  if (pattern === 'tuxedo') {
+    if (isNativeSecondary) return 'secondary';
+    // Classic tuxedo: clean white socks + soft lower belly + front bib!
+    if (ly >= 41) return 'secondary';
+    // Rounded bib/belly curve (organic ellipse instead of a boxy rectangle!)
+    const dxBib = (lx - 24) / 6.5;
+    const dyBib = (ly - 35) / 7.5;
+    if (dxBib * dxBib + dyBib * dyBib <= 1.0) return 'secondary';
+    // Soft chin/muzzle highlight
+    const dxChin = (lx - 24) / 5.0;
+    const dyChin = (ly - 25) / 3.2;
+    if (dxChin * dxChin + dyChin * dyChin <= 1.0) return 'secondary';
+    return 'primary';
+  }
+
+  if (pattern === 'socks') {
+    if (ly >= 39) return 'secondary';
+    return 'primary';
+  }
+
+  if (pattern === 'blaze') {
+    if (isNativeSecondary) return 'secondary';
+    const dxB = (lx - 24) / 3.0;
+    const dyB = (ly - 17) / 9.5;
+    if (dxB * dxB + dyB * dyB <= 1.0) return 'secondary';
+    if (ly < 22 && (lx < 17 || lx > 30)) return 'marking';
+    return 'primary';
+  }
+
+  if (pattern === 'saddle') {
+    if (isNativeSecondary) return 'secondary';
+    const dxS = (lx - 23) / 11.5;
+    const dyS = (ly - 25) / 8.0;
+    if (dxS * dxS + dyS * dyS <= 1.0) return 'marking';
+    if (ly < 18 && (lx < 18 || lx > 29)) return 'marking';
+    return 'primary';
+  }
+
+  if (pattern === 'calico') {
+    // Keep paws & lower chest clean white primary base; paint ORGANIC curved patches of
+    // BOTH secondary (e.g. ginger!) AND marking (e.g. charcoal/black!) — zero boxy edges!
+    if (ly >= 41) return 'primary';
+
+    const inOval = (cx: number, cy: number, rx: number, ry: number) => {
+      const dx = (lx - cx) / rx;
+      const dy = (ly - cy) / ry;
+      return dx * dx + dy * dy <= 1.0;
+    };
+
+    // Bold organic dark patches (right ear/crown + upper back/haunch)
+    if (
+      inOval(31, 14, 7.5, 7.0) ||
+      inOval(29, 30, 7.2, 6.2) ||
+      inOval(10, 34, 4.5, 4.2)
+    ) {
+      return 'marking';
+    }
+    // Bold organic ginger patches (left ear/crown + left shoulder/flank + tail)
+    if (
+      inOval(16, 14, 7.5, 7.2) ||
+      inOval(15, 29, 7.0, 6.0) ||
+      inOval(38, 32, 6.2, 5.8)
+    ) {
+      return 'secondary';
+    }
+    return 'primary';
+  }
+
+  if (pattern === 'spotted') {
+    if (isNativeSecondary) return 'secondary';
     const spots: Array<[number, number, number]> = [
-      [16, 33, 3.3],
-      [25, 31, 3.6],
-      [31, 36, 3.2],
-      [20, 38, 2.8],
-      [13, 27, 2.7],
-      [34, 29, 2.9],
-      [10, 31, 2.6],
+      [15, 16, 4.2],
+      [32, 17, 4.0],
+      [14, 30, 4.4],
+      [28, 28, 4.8],
+      [36, 34, 3.8],
+      [21, 37, 3.5],
     ];
     for (const [sx, sy, sr] of spots) {
-      if ((x - sx) * (x - sx) + (y - sy) * (y - sy) <= sr * sr) {
+      if ((lx - sx) * (lx - sx) + (ly - sy) * (ly - sy) <= sr * sr) {
         return 'marking';
       }
     }
-    if (z === Zone.Ear && x > 24) return 'marking';
+    return 'primary';
   }
 
-  if (
-    pattern === 'tabby' &&
-    (z === Zone.Back || z === Zone.Flank || z === Zone.Crown || z === Zone.Tail || z === Zone.Ear)
-  ) {
-    if (z === Zone.Ear) return 'marking';
-    if (z === Zone.Crown && (x % 3 === 0 || y % 4 === 0)) return 'marking';
-    if ((z === Zone.Back || z === Zone.Flank) && (x + Math.floor(y / 3)) % 4 === 0) {
-      return 'marking';
-    }
-    if (z === Zone.Tail && (x + y) % 3 === 0) return 'marking';
+  if (pattern === 'tabby') {
+    if (isNativeSecondary) return 'secondary';
+    if (ly < 20 && lx % 4 === 0) return 'marking';
+    if (ly >= 20 && ly < 40 && (lx + Math.floor(ly / 2)) % 5 <= 1) return 'marking';
+    return 'primary';
   }
 
-  switch (pattern) {
-    case 'solid':
-      return 'primary';
-    case 'muzzle_paws':
-      if (z === Zone.Muzzle || z === Zone.Paw) return 'secondary';
-      return 'primary';
-    case 'tuxedo':
-      if (
-        z === Zone.Chest ||
-        z === Zone.Belly ||
-        z === Zone.Paw ||
-        z === Zone.Muzzle ||
-        z === Zone.TailTip
-      ) {
-        return 'secondary';
-      }
-      return 'primary';
-    case 'socks':
-      if (z === Zone.Paw || z === Zone.TailTip) return 'secondary';
-      return 'primary';
-    case 'blaze':
-      if (z === Zone.Blaze || z === Zone.Muzzle || z === Zone.Chest || z === Zone.Paw) {
-        return 'secondary';
-      }
-      if (z === Zone.Ear || z === Zone.Back || z === Zone.Tail) return 'marking';
-      return 'primary';
-    case 'saddle':
-      if (z === Zone.Back || z === Zone.Ear || z === Zone.Tail) return 'marking';
-      if (z === Zone.Muzzle || z === Zone.Paw || z === Zone.Chest || z === Zone.Belly) {
-        return 'secondary';
-      }
-      return 'primary';
-    case 'spotted':
-      if (z === Zone.Muzzle || z === Zone.Paw || z === Zone.Belly) return 'secondary';
-      return 'primary';
-    case 'tabby':
-      if (z === Zone.Muzzle || z === Zone.Chest || z === Zone.Belly || z === Zone.Paw) {
-        return 'secondary';
-      }
-      return 'primary';
-  }
+  return 'primary';
 }
 
-function shadeFromRamp(ramp: CoatRamp, shade: Shade): RGB {
-  switch (shade) {
-    case Shade.Outline:
-      return ramp.outline;
-    case Shade.InnerLine:
-      return ramp.innerLine;
-    case Shade.Deep:
+function colorForToken(
+  token: number,
+  ramp: CoatRamp,
+  isSecondaryToken: boolean,
+  isTopRim: boolean,
+): RGB {
+  if (isSecondaryToken) {
+    if (token === 8) return ramp.shadow;
+    if (token === 9) return ramp.base;
+    return isTopRim && ramp.isDark ? ramp.rim : ramp.light;
+  }
+  switch (token) {
+    case 4:
       return ramp.deep;
-    case Shade.Shadow:
+    case 5:
       return ramp.shadow;
-    case Shade.Base:
-      return ramp.base;
-    case Shade.Light:
-      return ramp.light;
-    case Shade.Highlight:
-      return ramp.highlight;
-    case Shade.Rim:
-      return ramp.rim;
+    case 6:
+      return isTopRim && ramp.isDark ? ramp.rim : ramp.base;
+    case 7:
     default:
-      return ramp.base;
+      return isTopRim && ramp.isDark ? ramp.rim : ramp.light;
   }
 }
 
 /**
- * Pure-function Pet Baker: deterministic `PetRecipe -> BakedPet` (288x240 RGBA8 + manifest + lint report).
+ * Stamp cute pixel accessories (`sprout`, `bow`, `collar`, `bandana`) onto each 48x48 frame
+ * using the frame's detected head-crown anchor!
+ */
+function stampCellAccessory(
+  rgba: Uint8ClampedArray,
+  atlasW: number,
+  ox: number,
+  oy: number,
+  tokens: Uint8Array,
+  acc: AccessoryId,
+  collarRamp: CoatRamp,
+) {
+  if (acc === 'none') return;
+
+  // Find top-most opaque pixel band in the upper half of the cell (head crown!)
+  let minY = CELL_H;
+  let sumTopX = 0;
+  let cntTop = 0;
+  let minX = CELL_W;
+  let maxX = 0;
+  for (let y = 0; y < CELL_H; y++) {
+    for (let x = 0; x < CELL_W; x++) {
+      if (tokens[(oy + y) * atlasW + (ox + x)] !== 0) {
+        if (y < minY) minY = y;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+      }
+    }
+  }
+  if (minY >= CELL_H) return;
+  for (let y = minY; y <= Math.min(CELL_H - 1, minY + 4); y++) {
+    for (let x = 0; x < CELL_W; x++) {
+      if (tokens[(oy + y) * atlasW + (ox + x)] !== 0) {
+        sumTopX += x;
+        cntTop++;
+      }
+    }
+  }
+  const cx = cntTop > 0 ? Math.round(sumTopX / cntTop) : Math.round((minX + maxX) / 2);
+
+  const put = (x: number, y: number, rgb: RGB) => {
+    if (x < 0 || y < 0 || x >= CELL_W || y >= CELL_H) return;
+    const di = ((oy + y) * atlasW + (ox + x)) * 4;
+    rgba[di] = rgb.r;
+    rgba[di + 1] = rgb.g;
+    rgba[di + 2] = rgb.b;
+    rgba[di + 3] = 255;
+  };
+
+  const ol = collarRamp.outline;
+  if (acc === 'sprout') {
+    const sy = Math.max(3, minY);
+    // Tiny crisp outlined leaf sprout on crown!
+    const art = [
+      '..oo..oo.',
+      '.oLHoHHL.',
+      '.oSLoSSL.',
+      '..ooSoo..',
+      '...oSo...',
+    ];
+    for (let r = 0; r < art.length; r++) {
+      for (let c = 0; c < art[r].length; c++) {
+        const ch = art[r][c];
+        if (ch === '.') continue;
+        const rgb =
+          ch === 'o'
+            ? { r: 22, g: 38, b: 24 }
+            : ch === 'S'
+              ? { r: 62, g: 138, b: 60 }
+              : ch === 'L'
+                ? { r: 108, g: 204, b: 86 }
+                : { r: 162, g: 236, b: 124 };
+        put(cx - 4 + c, sy - 4 + r, rgb);
+      }
+    }
+  } else if (acc === 'bow') {
+    const by = Math.max(2, minY);
+    const art = [
+      '.oo...oo.',
+      'oLLoooLLo',
+      'oLHSSSHLo',
+      '.ooSSSoo.',
+      '...ooo...',
+    ];
+    for (let r = 0; r < art.length; r++) {
+      for (let c = 0; c < art[r].length; c++) {
+        const ch = art[r][c];
+        if (ch === '.') continue;
+        const rgb =
+          ch === 'o'
+            ? ol
+            : ch === 'S'
+              ? collarRamp.shadow
+              : ch === 'H'
+                ? collarRamp.highlight
+                : collarRamp.base;
+        put(cx - 4 + c, by - 2 + r, rgb);
+      }
+    }
+  } else if (acc === 'collar' || acc === 'bandana') {
+    // Draw collar / bandana neatly across the neck band (~54% down from head crown to feet)
+    const ny = Math.min(CELL_H - 6, minY + Math.round((44 - minY) * 0.52));
+    for (let dx = -5; dx <= 5; dx++) {
+      const x = cx + dx;
+      if (x < 0 || x >= CELL_W) continue;
+      if (tokens[(oy + ny) * atlasW + (ox + x)] === 0) continue;
+      put(x, ny, collarRamp.light);
+      put(x, ny + 1, collarRamp.base);
+      if (acc === 'bandana' && Math.abs(dx) <= 3) {
+        put(x, ny + 2, collarRamp.base);
+        if (Math.abs(dx) <= 1) put(x, ny + 3, collarRamp.shadow);
+      }
+    }
+    if (acc === 'collar') {
+      put(cx, ny + 2, { r: 248, g: 212, b: 96 });
+      put(cx + 1, ny + 2, { r: 216, g: 164, b: 54 });
+    }
+  }
+}
+
+/**
+ * Pure-function Stardew-Tier Pet Baker:
+ * Maps 100% offline semantic-indexed `48x48` (4x5 = 20 frames) artist-grade sheets onto
+ * OKLCH dark-theme-proof coat ramps + patterns + accessories in <1 ms!
  */
 export function bakePet(recipe: PetRecipe): BakedPet {
+  const tokens = getStardewTokens(recipe.species);
   const primary = buildCoatRamp(recipe.primaryHex);
   const secondary = buildCoatRamp(recipe.secondaryHex);
   const marking = buildCoatRamp(recipe.markingHex);
   const collar = buildCoatRamp(recipe.collarHex);
-  const eyes = readableEyeColors(recipe.eyeHex, primary);
 
   const ramps: Record<Role, CoatRamp> = { primary, secondary, marking };
   const rgba = new Uint8ClampedArray(ATLAS_W * ATLAS_H * 4);
   const colorSet = new Set<number>();
-  let nonEmptyFrames = 0;
-  const warnings: string[] = [];
 
-  const renderCellToAtlas = (cell: SemanticCell, col: number, row: number) => {
-    const ox = col * CELL_W;
-    const oy = row * CELL_H;
-    let filled = 0;
+  for (let row = 0; row < ROWS; row++) {
+    for (let col = 0; col < COLS; col++) {
+      const ox = col * CELL_W;
+      const oy = row * CELL_H;
+      for (let ly = 0; ly < CELL_H; ly++) {
+        for (let lx = 0; lx < CELL_W; lx++) {
+          const idx = (oy + ly) * ATLAS_W + (ox + lx);
+          const tok = tokens[idx];
+          if (tok === 0) continue;
 
-    for (let y = 0; y < CELL_H; y++) {
-      for (let x = 0; x < CELL_W; x++) {
-        const idx = y * CELL_W + x;
-        const z = cell.zone[idx] as Zone;
-        const s = cell.shade[idx] as Shade;
-        if (z === Zone.Empty || s === Shade.None) continue;
-
-        let rgb: RGB;
-        if (s === Shade.Outline) {
-          const role = isCoatZone(z) ? roleForPixel(recipe.pattern, z, x, y) : 'primary';
-          rgb = z === Zone.Collar ? collar.outline : ramps[role].outline;
-        } else if (isCoatZone(z)) {
-          const role = roleForPixel(recipe.pattern, z, x, y);
-          const ramp = ramps[role];
-          // Keep velvety dark face core on dark coats (Mochi vibe!), clean bright base on light coats!
-          const effectiveShade = z === Zone.Face && ramp.isDark && s === Shade.Base ? Shade.Deep : s;
-          rgb = shadeFromRamp(ramp, effectiveShade);
-        } else {
-          switch (z) {
-            case Zone.InnerEar:
-              rgb = { r: 236, g: 168, b: 180 };
-              break;
-            case Zone.EyeWhite:
-              rgb = eyes.sclera;
-              break;
-            case Zone.EyeIris:
-              // On dark coats (like Mochi!), keep the bottom-left pixel crisp white (or vivid colored iris),
-              // with ONE sharp dark pupil pixel on the side so eyes stay razor-clean like your T3 dawg!
-              rgb = primary.isDark ? eyes.sclera : eyes.iris;
-              break;
-            case Zone.EyePupil:
-              rgb = eyes.pupil;
-              break;
-            case Zone.Nose:
-              rgb = { r: 16, g: 15, b: 20 };
-              break;
-            case Zone.NoseHi:
-              rgb = { r: 228, g: 226, b: 236 };
-              break;
-            case Zone.Tongue:
-              rgb = s === Shade.Light ? { r: 248, g: 156, b: 176 } : { r: 232, g: 122, b: 146 };
-              break;
-            case Zone.ClosedEye:
-              rgb = primary.isDark ? primary.rim : primary.outline;
-              break;
-            case Zone.Collar:
-              rgb = shadeFromRamp(collar, s);
-              break;
-            case Zone.Bell:
-              rgb = { r: 246, g: 206, b: 94 };
-              break;
-            case Zone.Sprout:
-              rgb =
-                s === Shade.Highlight
-                  ? { r: 148, g: 228, b: 118 }
-                  : s === Shade.Light
-                    ? { r: 102, g: 196, b: 84 }
-                    : { r: 62, g: 134, b: 58 };
-              break;
-            case Zone.Whisker:
-              rgb = primary.isDark ? { r: 176, g: 174, b: 188 } : { r: 130, g: 132, b: 144 };
-              break;
-            default:
-              rgb = hexToRgb(recipe.primaryHex);
+          let rgb: RGB;
+          if (tok === 1) {
+            // Crisp warm/cool outline & dark eyes
+            rgb = primary.outline;
+          } else if (tok === 2) {
+            // Bright specular eye catchlight
+            rgb = { r: 246, g: 247, b: 252 };
+          } else if (tok === 3) {
+            // Cute rosy pink tongue / cat inner ear / nose
+            rgb = { r: 238, g: 132, b: 154 };
+          } else {
+            const role = chooseRoleForStardewPixel(recipe.pattern, tok, lx, ly, recipe.species);
+            const ramp = ramps[role];
+            // Check if this coat pixel sits right under the top outer outline -> cool rim highlight on dark coats!
+            const above1 = ly > 0 ? tokens[(oy + ly - 1) * ATLAS_W + (ox + lx)] : 0;
+            const above2 = ly > 1 ? tokens[(oy + ly - 2) * ATLAS_W + (ox + lx)] : 0;
+            const isTopRim = above1 === 0 || (above1 === 1 && above2 === 0);
+            rgb = colorForToken(tok, ramp, tok >= 8, isTopRim);
           }
-        }
 
-        const di = ((oy + y) * ATLAS_W + (ox + x)) * 4;
-        rgba[di] = rgb.r;
-        rgba[di + 1] = rgb.g;
-        rgba[di + 2] = rgb.b;
-        rgba[di + 3] = 255;
-        filled++;
-        colorSet.add((rgb.r << 16) | (rgb.g << 8) | rgb.b);
+          const di = idx * 4;
+          rgba[di] = rgb.r;
+          rgba[di + 1] = rgb.g;
+          rgba[di + 2] = rgb.b;
+          rgba[di + 3] = 255;
+          colorSet.add((rgb.r << 16) | (rgb.g << 8) | rgb.b);
+        }
+      }
+
+      // Skip neck collar/bandana on curled Sleep row (row 2) so it doesn't sit across the sleeping back
+      if (!(row === 2 && (recipe.accessory === 'collar' || recipe.accessory === 'bandana'))) {
+        stampCellAccessory(rgba, ATLAS_W, ox, oy, tokens, recipe.accessory, collar);
       }
     }
-    if (filled > 0) nonEmptyFrames++;
-    else warnings.push(`Frame (${col},${row}) is empty`);
-  };
-
-  const isCat = recipe.species === 'cat';
-  for (let i = 0; i < 4; i++) {
-    renderCellToAtlas(isCat ? drawCatSit(recipe, i) : drawDogSit(recipe, i), i, 0);
-  }
-  for (let i = 0; i < 5; i++) {
-    renderCellToAtlas(isCat ? drawCatIdle(recipe, i) : drawDogIdle(recipe, i), i, 1);
-  }
-  for (let i = 0; i < 4; i++) {
-    renderCellToAtlas(isCat ? drawCatSleep(recipe, i) : drawDogSleep(recipe, i), i, 2);
-  }
-  for (let i = 0; i < 6; i++) {
-    renderCellToAtlas(isCat ? drawCatPlay(recipe, i) : drawDogPlay(recipe, i), i, 3);
-  }
-  for (let i = 0; i < 6; i++) {
-    renderCellToAtlas(isCat ? drawCatZoomin(recipe, i) : drawDogZoomin(recipe, i), i, 4);
   }
 
-  if (nonEmptyFrames !== 25) {
-    warnings.push(`Expected 25 active frames, got ${nonEmptyFrames}`);
+  let nonEmptyFrames = 0;
+  const warnings: string[] = [];
+  for (let row = 0; row < ROWS; row++) {
+    for (let col = 0; col < COLS; col++) {
+      let hasPx = false;
+      for (let y = 0; y < CELL_H && !hasPx; y++) {
+        for (let x = 0; x < CELL_W; x++) {
+          if (rgba[((row * CELL_H + y) * ATLAS_W + (col * CELL_W + x)) * 4 + 3] > 0) {
+            hasPx = true;
+            break;
+          }
+        }
+      }
+      if (hasPx) nonEmptyFrames++;
+      else warnings.push(`Frame (${col},${row}) is empty`);
+    }
   }
 
   const lint: BakeLintReport = {
-    ok: warnings.length === 0,
+    ok: warnings.length === 0 && nonEmptyFrames === COLS * ROWS,
     warnings,
     nonEmptyFrames,
     uniqueColors: colorSet.size,
   };
 
+  const rowFrames = (r: number) => [r * COLS, r * COLS + 1, r * COLS + 2, r * COLS + 3];
   const manifest: PetManifest = {
     format: 'petpal',
     version: 1,
@@ -294,27 +383,27 @@ export function bakePet(recipe: PetRecipe): BakedPet {
       facing: 'right',
     },
     anchor: {
-      foot: [24, 44],
-      sink: 2,
+      foot: [24, 45],
+      sink: 1,
     },
     hitboxes: [
-      { name: 'head', rect: [10, 18, 26, 18] },
-      { name: 'body', rect: [8, 30, 32, 16] },
+      { name: 'head', rect: [8, 6, 32, 20] },
+      { name: 'body', rect: [6, 22, 36, 24] },
     ],
     actions: {
-      sit: { frames: [0, 1, 2, 3], ms: [900, 650, 140, 750], loop: 'loop', weight: 5 },
-      idle: { frames: [6, 7, 8, 9, 10], ms: [420, 320, 140, 340, 380], loop: 'loop', weight: 4 },
-      sleep: { frames: [12, 13, 14, 15], ms: 680, loop: 'pingpong', weight: 2, particles: ['zzz'] },
+      sit: { frames: rowFrames(0), ms: [820, 620, 180, 760], loop: 'loop', weight: 5 },
+      idle: { frames: rowFrames(1), ms: [360, 340, 170, 360], loop: 'loop', weight: 4 },
+      sleep: { frames: rowFrames(2), ms: 640, loop: 'pingpong', weight: 2, particles: ['zzz'] },
       play: {
-        frames: [18, 19, 20, 21, 22, 23],
-        ms: [180, 110, 120, 130, 120, 180],
+        frames: rowFrames(3),
+        ms: [200, 150, 150, 190],
         loop: 'loop',
         weight: 2,
         particles: ['heart'],
       },
       zoomin: {
-        frames: [24, 25, 26, 27, 28, 29],
-        ms: 72,
+        frames: rowFrames(4),
+        ms: 85,
         loop: 'loop',
         weight: 1,
         motion: { speed: 88, mirror: true },

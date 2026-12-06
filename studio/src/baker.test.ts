@@ -14,7 +14,7 @@ describe('Pet Pals Studio Baker', () => {
     );
   });
 
-  test('bakes all 3 species x 8 patterns with 25/25 frames and strictly binary alpha', () => {
+  test('bakes all 3 Stardew species x 9 patterns with 20/20 frames and strictly binary alpha', () => {
     const speciesList: SpeciesId[] = ['fluffy_dog', 'sleek_dog', 'cat'];
     const patterns: PatternId[] = [
       'muzzle_paws',
@@ -33,7 +33,7 @@ describe('Pet Pals Studio Baker', () => {
         expect(baked.width).toBe(ATLAS_W);
         expect(baked.height).toBe(ATLAS_H);
         expect(baked.lint.ok).toBe(true);
-        expect(baked.lint.nonEmptyFrames).toBe(25);
+        expect(baked.lint.nonEmptyFrames).toBe(20);
         for (let i = 3; i < baked.rgba.length; i += 4) {
           const a = baked.rgba[i];
           expect(a === 0 || a === 255).toBe(true);

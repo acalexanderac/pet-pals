@@ -19,12 +19,10 @@ import {
   type AccessoryId,
   type ActionKind,
   type BakedPet,
-  type EarStyle,
   type PatternId,
   type PersonalityPreset,
   type PetRecipe,
   type SpeciesId,
-  type TailStyle,
 } from './types';
 
 type SampleRole = 'primaryHex' | 'secondaryHex' | 'markingHex' | 'eyeHex' | 'collarHex';
@@ -114,30 +112,11 @@ app.innerHTML = `
           </div>
 
           <div class="field">
-            <label>Species Base Rig</label>
+            <label>Species Base Rig (Stardew 16-bit 48×48)</label>
             <div class="seg-group" id="seg-species">
               <button class="seg-btn" data-val="fluffy_dog">Fluffy Dog</button>
-              <button class="seg-btn" data-val="sleek_dog">Sleek Dog</button>
+              <button class="seg-btn" data-val="sleek_dog">Maple Pup</button>
               <button class="seg-btn" data-val="cat">Cat</button>
-            </div>
-          </div>
-
-          <div class="field-row">
-            <div class="field">
-              <label>Ears</label>
-              <div class="seg-group" id="seg-ears">
-                <button class="seg-btn" data-val="floppy">Floppy</button>
-                <button class="seg-btn" data-val="pointy">Pointy</button>
-                <button class="seg-btn" data-val="round">Round</button>
-              </div>
-            </div>
-            <div class="field">
-              <label>Tail</label>
-              <div class="seg-group" id="seg-tail">
-                <button class="seg-btn" data-val="curl">Curl</button>
-                <button class="seg-btn" data-val="plume">Plume</button>
-                <button class="seg-btn" data-val="bob">Bob</button>
-              </div>
             </div>
           </div>
 
@@ -258,7 +237,7 @@ app.innerHTML = `
             <button class="btn primary" id="btn-dl-petpal">Download .petpal</button>
             <button class="btn primary" id="btn-dl-card">Download Pet Card (.png)</button>
             <button class="btn" id="btn-copy-link">Copy Zero-Backend Share Link</button>
-            <button class="btn" id="btn-dl-atlas">Export 1× Atlas PNG (288×240)</button>
+            <button class="btn" id="btn-dl-atlas">Export 1× Atlas PNG (192×240)</button>
           </div>
           <div class="status-toast" id="export-status"></div>
           <p class="hint">
@@ -267,9 +246,9 @@ app.innerHTML = `
           </p>
         </div>
 
-        <!-- Full 25-frame Sprite Atlas Inspector -->
+        <!-- Full 20-frame Sprite Atlas Inspector -->
         <div class="card">
-          <h2><span>Sprite Sheet Inspector (48×48 × 25 frames)</span></h2>
+          <h2><span>Sprite Sheet Inspector (48×48 × 20 frames)</span></h2>
           <div class="sheet-wrap">
             <canvas class="sheet-canvas" id="sheet-canvas" width="${ATLAS_W}" height="${ATLAS_H}"></canvas>
           </div>
@@ -413,7 +392,7 @@ function syncAll() {
 
   const badge = document.querySelector<HTMLSpanElement>('#lint-badge')!;
   badge.textContent = baked.lint.ok
-    ? `${baked.lint.nonEmptyFrames}/25 frames · ${baked.lint.uniqueColors} colors · crisp alpha`
+    ? `${baked.lint.nonEmptyFrames}/20 frames · ${baked.lint.uniqueColors} colors · crisp alpha`
     : `Lint warnings: ${baked.lint.warnings.join(', ')}`;
 
   // Sync form controls
@@ -438,8 +417,6 @@ function syncAll() {
     });
   };
   markGroup('seg-species', recipe.species);
-  markGroup('seg-ears', recipe.ears);
-  markGroup('seg-tail', recipe.tail);
   markGroup('seg-pattern', recipe.pattern);
   markGroup('seg-accessory', recipe.accessory);
 
@@ -459,12 +436,7 @@ function bindSeg<T extends string>(id: string, onPick: (val: T) => void) {
 
 bindSeg<SpeciesId>('seg-species', (v) => {
   recipe.species = v;
-  // Sensible default ears when switching species (user can still override right below)
-  if (v === 'cat') recipe.ears = 'pointy';
-  else if (v === 'fluffy_dog') recipe.ears = 'floppy';
 });
-bindSeg<EarStyle>('seg-ears', (v) => (recipe.ears = v));
-bindSeg<TailStyle>('seg-tail', (v) => (recipe.tail = v));
 bindSeg<PatternId>('seg-pattern', (v) => (recipe.pattern = v));
 bindSeg<AccessoryId>('seg-accessory', (v) => (recipe.accessory = v));
 

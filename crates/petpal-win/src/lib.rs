@@ -9,7 +9,7 @@ use std::ptr::{null, null_mut};
 
 use petpal_core::{
     ActionKind, Caps, Desktop, Engine, Event, MenuCmd, Monitor, Out, PerchMode, PersonalityPreset,
-    PetBundle, PointerEv, PxPoint, Rect, ScaleMode, WinInfo, WinState,
+    PetBundle, PointerEv, PxPoint, Rect, ScaleMode, ToyKind, WinInfo, WinState,
 };
 use windows_sys::Win32::Foundation::{
     BOOL, COLORREF, ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT,
@@ -48,7 +48,7 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::Shell::{
     DragAcceptFiles, DragFinish, DragQueryFileW, HDROP, NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD,
-    NIM_DELETE, NOTIFYICONDATAW, QUNS_BUSY, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
+    NIM_DELETE, NOTIFYICONDATAW, QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN,
     SHQueryUserNotificationState, Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
@@ -73,6 +73,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "PetPalsOverlayWindow_v1";
+const TOY_WINDOW_CLASS: &str = "PetPalsToyWindow_v1";
 const MUTEX_NAME: &str = "Local\\PetPals_SingleInstance_v1";
 
 // Stable Win32 ABI constants
@@ -82,6 +83,8 @@ const PBT_APMRESUMEAUTOMATIC: u32 = 0x0012;
 const WTS_SESSION_LOCK: u32 = 0x7;
 const WTS_SESSION_UNLOCK: u32 = 0x8;
 const WM_CAPTURECHANGED: u32 = 0x0215;
+const WM_MBUTTONUP: u32 = 0x0208;
+const WS_THICKFRAME: u32 = 0x0004_0000;
 
 const TIMER_TICK_ID: usize = 1;
 const TRAY_UID: u32 = 1001;
@@ -111,6 +114,11 @@ const CMD_TOGGLE_PAUSE: u32 = 503;
 const CMD_SHOO: u32 = 504;
 const CMD_OPEN_FILE: u32 = 601;
 const CMD_RESET_DEFAULT: u32 = 602;
+const CMD_TOY_BALL: u32 = 701;
+const CMD_TOY_YARN: u32 = 702;
+const CMD_TOY_BONE: u32 = 703;
+const CMD_TOY_FISH: u32 = 704;
+const CMD_TOY_CLEAR: u32 = 709;
 const CMD_QUIT: u32 = 999;
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -214,15 +222,17 @@ impl Drop for DibSurface {
 
 struct WinDesktop {
     own_hwnd: HWND,
+    toy_hwnd: HWND,
     monitors: Vec<Monitor>,
     target: Option<WinInfo>,
     target_dragging: bool,
 }
 
 impl WinDesktop {
-    fn new(own_hwnd: HWND) -> Self {
+    fn new(own_hwnd: HWND, toy_hwnd: HWND) -> Self {
         let mut d = Self {
             own_hwnd,
+            toy_hwnd,
             monitors: Vec::new(),
             target: None,
             target_dragging: false,
@@ -285,7 +295,11 @@ impl WinDesktop {
             }
             let root = GetAncestor(fg, GA_ROOT);
             let hwnd = if root.is_null() { fg } else { root };
-            if hwnd == self.own_hwnd || IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 {
+            if hwnd == self.own_hwnd || hwnd == self.toy_hwnd {
+                return None;
+            }
+            if IsWindow(hwnd) == 0 || IsWindowVisible(hwnd) == 0 {
+                self.target = None;
                 return None;
             }
             if is_shell_class(hwnd) {
@@ -294,6 +308,13 @@ impl WinDesktop {
             }
             let ex_style = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
             if (ex_style & WS_EX_TOOLWINDOW) != 0 {
+                // Keep perching on current target if it's still alive; otherwise fall back to taskbar.
+                if let Some(prev) = self.target {
+                    let prev_hwnd = prev.id as usize as HWND;
+                    if IsWindow(prev_hwnd) == 0 || IsWindowVisible(prev_hwnd) == 0 {
+                        self.target = None;
+                    }
+                }
                 return None;
             }
             let mut cloaked: u32 = 0;
@@ -335,16 +356,23 @@ impl WinDesktop {
                 bottom: rc.bottom,
             };
             let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
-            let is_borderless_fullscreen = self.monitors.iter().any(|m| {
-                frame.left <= m.rect.left
-                    && frame.top <= m.rect.top
-                    && frame.right >= m.rect.right
-                    && frame.bottom >= m.rect.bottom
-                    && (style & WS_CAPTION) == 0
-            });
+            let zoomed = IsZoomed(hwnd) != 0;
+            // Only treat a non-maximized, non-resizable, captionless window covering the ENTIRE monitor
+            // (including taskbar) as true borderless fullscreen. Electron/Chromium/custom-chrome apps
+            // retain WS_THICKFRAME (or IsZoomed) so Alt+Tabbing to them never hides the pet!
+            let is_borderless_fullscreen = !zoomed
+                && (style & WS_CAPTION) == 0
+                && (style & WS_THICKFRAME) == 0
+                && self.monitors.iter().any(|m| {
+                    frame.left <= m.rect.left
+                        && frame.top <= m.rect.top
+                        && frame.right >= m.rect.right
+                        && frame.bottom >= m.rect.bottom
+                        && m.work.bottom < m.rect.bottom
+                });
             let state = if is_borderless_fullscreen {
                 WinState::Fullscreen
-            } else if IsZoomed(hwnd) != 0 {
+            } else if zoomed {
                 WinState::Maximized
             } else {
                 WinState::Normal
@@ -388,9 +416,9 @@ impl Desktop for WinDesktop {
         unsafe {
             let mut state = 0i32;
             if SHQueryUserNotificationState(&mut state) == 0 {
-                return state == QUNS_RUNNING_D3D_FULL_SCREEN
-                    || state == QUNS_PRESENTATION_MODE
-                    || state == QUNS_BUSY;
+                // Only auto-hide on exclusive D3D fullscreen games or Windows Presentation Mode.
+                // Never hide on QUNS_BUSY (2), which Windows reports constantly during normal desktop use!
+                return state == QUNS_RUNNING_D3D_FULL_SCREEN || state == QUNS_PRESENTATION_MODE;
             }
         }
         false
@@ -435,25 +463,34 @@ fn is_shell_class(hwnd: HWND) -> bool {
             | "Shell_SecondaryTrayWnd"
             | "Windows.UI.Core.CoreWindow"
             | "XamlExplorerHostIslandWindow"
+            | "Xaml_WindowedPopupClass"
             | "MultitaskingViewFrame"
+            | "ForegroundStaging"
+            | "TaskSwitcherWnd"
             | "TaskListThumbnailWnd"
             | "NotifyIconOverflowWindow"
+            | "Shell_InputSwitchTopLevelWindow"
     )
 }
 
 struct AppState {
     hwnd: HWND,
+    toy_hwnd: HWND,
     engine: Engine,
     desktop: WinDesktop,
     surface: DibSurface,
+    toy_surface: DibSurface,
     tray_icon: HICON,
     taskbar_created_msg: u32,
     global_hooks: Vec<HWINEVENTHOOK>,
     target_hook: HWINEVENTHOOK,
     hooked_target: HWND,
+    last_fg_hwnd: HWND,
     reposition_queued: bool,
     dragging_pet: bool,
+    dragging_toy: bool,
     last_visible: bool,
+    last_toy_visible: bool,
     last_capture_excluded: bool,
     current_timer_ms: Option<u32>,
 }
@@ -473,6 +510,7 @@ impl AppState {
             };
             unsafe {
                 let _ = SetWindowDisplayAffinity(self.hwnd, affinity);
+                let _ = SetWindowDisplayAffinity(self.toy_hwnd, affinity);
             }
         }
 
@@ -481,6 +519,12 @@ impl AppState {
                 self.last_visible = false;
                 unsafe {
                     ShowWindow(self.hwnd, SW_HIDE);
+                }
+            }
+            if self.last_toy_visible {
+                self.last_toy_visible = false;
+                unsafe {
+                    ShowWindow(self.toy_hwnd, SW_HIDE);
                 }
             }
             self.schedule_timer(out.next_wake_ms);
@@ -527,11 +571,117 @@ impl AppState {
                 if !self.last_visible {
                     self.last_visible = true;
                     ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    SetWindowPos(
+                        self.hwnd,
+                        HWND_TOPMOST,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                    );
+                }
+            }
+        }
+
+        // Apply optional interactive desktop toy window state.
+        if !out.toy.visible {
+            if self.last_toy_visible {
+                self.last_toy_visible = false;
+                unsafe {
+                    ShowWindow(self.toy_hwnd, SW_HIDE);
+                }
+            }
+        } else {
+            let toy_size_changed =
+                out.toy.size.w != self.toy_surface.w || out.toy.size.h != self.toy_surface.h;
+            if toy_size_changed {
+                let _ = self.toy_surface.ensure_size(out.toy.size.w, out.toy.size.h);
+            }
+            if out.toy.dirty_pixels || toy_size_changed || !self.last_toy_visible {
+                self.engine.render_current_toy(self.toy_surface.slice_mut());
+            }
+            if out.toy.dirty_pixels || out.toy.dirty_place || toy_size_changed || !self.last_toy_visible {
+                let pt_dst = POINT {
+                    x: out.toy.origin.x,
+                    y: out.toy.origin.y,
+                };
+                let pt_src = POINT { x: 0, y: 0 };
+                let sz = SIZE {
+                    cx: out.toy.size.w as i32,
+                    cy: out.toy.size.h as i32,
+                };
+                let blend = BLENDFUNCTION {
+                    BlendOp: AC_SRC_OVER as u8,
+                    BlendFlags: 0,
+                    SourceConstantAlpha: out.opacity,
+                    AlphaFormat: AC_SRC_ALPHA as u8,
+                };
+                unsafe {
+                    UpdateLayeredWindow(
+                        self.toy_hwnd,
+                        null_mut(),
+                        &pt_dst,
+                        &sz,
+                        self.toy_surface.mem_dc,
+                        &pt_src,
+                        0 as COLORREF,
+                        &blend,
+                        ULW_ALPHA,
+                    );
+                    if !self.last_toy_visible {
+                        self.last_toy_visible = true;
+                        ShowWindow(self.toy_hwnd, SW_SHOWNOACTIVATE);
+                        SetWindowPos(
+                            self.toy_hwnd,
+                            HWND_TOPMOST,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                        );
+                    }
                 }
             }
         }
 
         self.schedule_timer(out.next_wake_ms);
+    }
+
+    fn ensure_topmost(&self) {
+        unsafe {
+            if self.last_visible {
+                SetWindowPos(
+                    self.hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                );
+            }
+            if self.last_toy_visible {
+                SetWindowPos(
+                    self.toy_hwnd,
+                    HWND_TOPMOST,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
+                );
+            }
+        }
+    }
+
+    fn reassert_topmost_if_fg_changed(&mut self) {
+        let fg = unsafe { GetForegroundWindow() };
+        if fg != self.last_fg_hwnd && fg != self.hwnd && fg != self.toy_hwnd {
+            self.last_fg_hwnd = fg;
+            self.ensure_topmost();
+        }
     }
 
     fn schedule_timer(&mut self, next_ms: Option<u32>) {
@@ -582,17 +732,9 @@ impl AppState {
                         WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
                     );
                 }
-                // Re-assert TOPMOST once on foreground change (never on every tick).
-                SetWindowPos(
-                    self.hwnd,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE,
-                );
             }
+            // Re-assert TOPMOST even when target switches to None (Taskbar / Desktop / Alt+Tab).
+            self.ensure_topmost();
         }
     }
 
@@ -639,6 +781,7 @@ impl AppState {
             perch_mode: self.engine.perch_mode(),
             personality: self.engine.personality(),
             scale_mode: self.engine.scale_mode(),
+            active_toy: self.engine.active_toy(),
             capture_excluded: self.engine.capture_excluded(),
             sticker_halo: self.engine.sticker_halo(),
             paused: self.engine.paused(),
@@ -662,6 +805,11 @@ impl AppState {
             CMD_SCALE_2X => Some(MenuCmd::SetScale(ScaleMode::Fixed(2))),
             CMD_SCALE_3X => Some(MenuCmd::SetScale(ScaleMode::Fixed(3))),
             CMD_SCALE_4X => Some(MenuCmd::SetScale(ScaleMode::Fixed(4))),
+            CMD_TOY_BALL => Some(MenuCmd::ThrowToy(ToyKind::Ball)),
+            CMD_TOY_YARN => Some(MenuCmd::ThrowToy(ToyKind::Yarn)),
+            CMD_TOY_BONE => Some(MenuCmd::ThrowToy(ToyKind::Bone)),
+            CMD_TOY_FISH => Some(MenuCmd::ThrowToy(ToyKind::Fish)),
+            CMD_TOY_CLEAR => Some(MenuCmd::ClearToy),
             CMD_TOGGLE_CAPTURE => Some(MenuCmd::ToggleCaptureExcluded),
             CMD_TOGGLE_HALO => Some(MenuCmd::ToggleHalo),
             CMD_TOGGLE_PAUSE => Some(MenuCmd::TogglePaused),
@@ -689,6 +837,7 @@ struct MenuSnapshot {
     perch_mode: PerchMode,
     personality: PersonalityPreset,
     scale_mode: ScaleMode,
+    active_toy: Option<ToyKind>,
     capture_excluded: bool,
     sticker_halo: bool,
     paused: bool,
@@ -708,9 +857,21 @@ fn show_context_menu_unborrowed() {
 
     let cmd = unsafe {
         let menu = CreatePopupMenu();
-        let act_menu = CreatePopupMenu();
-
         let check = |cond: bool| if cond { MF_STRING | MF_CHECKED } else { MF_STRING | MF_UNCHECKED };
+
+        let toy_menu = CreatePopupMenu();
+        append_item(toy_menu, check(snap.active_toy == Some(ToyKind::Ball)), CMD_TOY_BALL, "Throw Tennis Ball");
+        append_item(toy_menu, check(snap.active_toy == Some(ToyKind::Yarn)), CMD_TOY_YARN, "Throw Yarn Ball");
+        append_item(toy_menu, check(snap.active_toy == Some(ToyKind::Bone)), CMD_TOY_BONE, "Throw Dog Bone");
+        append_item(toy_menu, check(snap.active_toy == Some(ToyKind::Fish)), CMD_TOY_FISH, "Throw Fish Plush");
+        if snap.active_toy.is_some() {
+            AppendMenuW(toy_menu, MF_SEPARATOR, 0, null());
+            append_item(toy_menu, MF_STRING, CMD_TOY_CLEAR, "Put Toy Away");
+        }
+        let toy_label = to_wide("Toys");
+        AppendMenuW(menu, MF_POPUP, toy_menu as usize, toy_label.as_ptr());
+
+        let act_menu = CreatePopupMenu();
         append_item(act_menu, check(snap.action == ActionKind::Sit), CMD_ACT_SIT, "Sit (Perched)");
         append_item(act_menu, check(snap.action == ActionKind::Idle), CMD_ACT_IDLE, "Idle");
         append_item(act_menu, check(snap.action == ActionKind::Sleep), CMD_ACT_SLEEP, "Sleep");
@@ -921,7 +1082,7 @@ unsafe extern "system" fn win_event_proc(
     APP.with(|cell| {
         if let Ok(mut borrow) = cell.try_borrow_mut() {
             if let Some(app) = borrow.as_mut() {
-                if hwnd == app.hwnd {
+                if hwnd == app.hwnd || hwnd == app.toy_hwnd {
                     return;
                 }
                 match event {
@@ -1001,6 +1162,7 @@ unsafe extern "system" fn wnd_proc(
                 app.rehook_target_window(target_hwnd);
                 let out = app.engine.step(Event::Tick { now_ms: now_ms() }, &app.desktop);
                 app.apply_out(out);
+                app.reassert_topmost_if_fg_changed();
                 (true, PostAction::None)
             }
             WM_APP_REPOSITION => {
@@ -1016,6 +1178,7 @@ unsafe extern "system" fn wnd_proc(
                 };
                 let out = app.engine.step(ev, &app.desktop);
                 app.apply_out(out);
+                app.reassert_topmost_if_fg_changed();
                 (true, PostAction::None)
             }
             WM_APP_TARGET_DRAG => {
@@ -1157,6 +1320,18 @@ unsafe extern "system" fn wnd_proc(
                     },
                 )
             }
+            WM_MBUTTONUP => {
+                let kind = app.engine.next_quick_toy();
+                let out = app.engine.step(
+                    Event::Menu {
+                        now_ms: now_ms(),
+                        cmd: MenuCmd::ThrowToy(kind),
+                    },
+                    &app.desktop,
+                );
+                app.apply_out(out);
+                (true, PostAction::None)
+            }
             WM_RBUTTONUP => (true, PostAction::ShowMenu),
             WM_APP_TRAY => {
                 let event_msg = (lparam & 0xFFFF) as u32;
@@ -1228,6 +1403,137 @@ unsafe extern "system" fn wnd_proc(
 
     // Perform Win32 calls that synchronously re-enter WndProc or run modal loops
     // strictly AFTER the RefCell borrow has been dropped!
+    match post {
+        PostAction::None => {}
+        PostAction::Capture => unsafe {
+            SetCapture(hwnd);
+        },
+        PostAction::Release => unsafe {
+            ReleaseCapture();
+        },
+        PostAction::ShowMenu => {
+            show_context_menu_unborrowed();
+        }
+    }
+
+    if handled {
+        0
+    } else {
+        unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) }
+    }
+}
+
+unsafe extern "system" fn toy_wnd_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if msg == WM_MOUSEACTIVATE {
+        return MA_NOACTIVATE as LRESULT;
+    }
+
+    let (handled, post) = APP.with(|cell| {
+        let Ok(mut borrow) = cell.try_borrow_mut() else {
+            return (false, PostAction::None);
+        };
+        let Some(app) = borrow.as_mut() else {
+            return (false, PostAction::None);
+        };
+
+        match msg {
+            WM_LBUTTONDOWN => {
+                app.dragging_toy = true;
+                let local = unpack_lparam_point(lparam);
+                let screen = app.desktop.cursor().unwrap_or(local);
+                let out = app.engine.step(
+                    Event::ToyPointer {
+                        now_ms: now_ms(),
+                        ev: PointerEv::Down { screen, local },
+                    },
+                    &app.desktop,
+                );
+                app.apply_out(out);
+                (true, PostAction::Capture)
+            }
+            WM_MOUSEMOVE => {
+                if app.dragging_toy {
+                    let local = unpack_lparam_point(lparam);
+                    let screen = app.desktop.cursor().unwrap_or(local);
+                    let out = app.engine.step(
+                        Event::ToyPointer {
+                            now_ms: now_ms(),
+                            ev: PointerEv::Move { screen, local },
+                        },
+                        &app.desktop,
+                    );
+                    app.apply_out(out);
+                }
+                (true, PostAction::None)
+            }
+            WM_LBUTTONUP => {
+                if app.dragging_toy {
+                    app.dragging_toy = false;
+                    let local = unpack_lparam_point(lparam);
+                    let screen = app.desktop.cursor().unwrap_or(local);
+                    let out = app.engine.step(
+                        Event::ToyPointer {
+                            now_ms: now_ms(),
+                            ev: PointerEv::Up { screen, local },
+                        },
+                        &app.desktop,
+                    );
+                    app.apply_out(out);
+                    (true, PostAction::Release)
+                } else {
+                    (true, PostAction::None)
+                }
+            }
+            WM_CAPTURECHANGED => {
+                if app.dragging_toy {
+                    app.dragging_toy = false;
+                    let screen = app.desktop.cursor().unwrap_or_default();
+                    let out = app.engine.step(
+                        Event::ToyPointer {
+                            now_ms: now_ms(),
+                            ev: PointerEv::Up {
+                                screen,
+                                local: PxPoint::default(),
+                            },
+                        },
+                        &app.desktop,
+                    );
+                    app.apply_out(out);
+                }
+                (true, PostAction::None)
+            }
+            WM_LBUTTONDBLCLK => {
+                let was_dragging = app.dragging_toy;
+                app.dragging_toy = false;
+                let local = unpack_lparam_point(lparam);
+                let screen = app.desktop.cursor().unwrap_or(local);
+                let out = app.engine.step(
+                    Event::ToyPointer {
+                        now_ms: now_ms(),
+                        ev: PointerEv::DoubleClick { screen, local },
+                    },
+                    &app.desktop,
+                );
+                app.apply_out(out);
+                (
+                    true,
+                    if was_dragging {
+                        PostAction::Release
+                    } else {
+                        PostAction::None
+                    },
+                )
+            }
+            WM_RBUTTONUP => (true, PostAction::ShowMenu),
+            _ => (false, PostAction::None),
+        }
+    });
+
     match post {
         PostAction::None => {}
         PostAction::Capture => unsafe {
@@ -1323,6 +1629,20 @@ pub fn run(initial_pet: PetBundle, cli_file_to_forward: Option<&Path>) -> Result
             return Err("RegisterClassExW failed".into());
         }
 
+        let toy_cls_w = to_wide(TOY_WINDOW_CLASS);
+        let toy_wc = WNDCLASSEXW {
+            cbSize: size_of::<WNDCLASSEXW>() as u32,
+            style: CS_DBLCLKS,
+            lpfnWndProc: Some(toy_wnd_proc),
+            hInstance: hinst,
+            hCursor: LoadCursorW(null_mut(), IDC_HAND),
+            lpszClassName: toy_cls_w.as_ptr(),
+            ..zeroed()
+        };
+        if RegisterClassExW(&toy_wc) == 0 {
+            return Err("RegisterClassExW (toy) failed".into());
+        }
+
         let hwnd = CreateWindowExW(
             WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
             cls_w.as_ptr(),
@@ -1341,13 +1661,33 @@ pub fn run(initial_pet: PetBundle, cli_file_to_forward: Option<&Path>) -> Result
             return Err("CreateWindowExW failed".into());
         }
 
+        let toy_hwnd = CreateWindowExW(
+            WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE,
+            toy_cls_w.as_ptr(),
+            null(),
+            WS_POPUP,
+            0,
+            0,
+            48,
+            48,
+            null_mut(),
+            null_mut(),
+            hinst,
+            null(),
+        );
+        if toy_hwnd.is_null() {
+            DestroyWindow(hwnd);
+            return Err("CreateWindowExW (toy) failed".into());
+        }
+
         DragAcceptFiles(hwnd, 1);
         WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
 
-        let desktop = WinDesktop::new(hwnd);
+        let desktop = WinDesktop::new(hwnd, toy_hwnd);
         let now = now_ms();
         let engine = Engine::new(initial_pet, now, &desktop);
         let surface = DibSurface::new(128, 128)?;
+        let toy_surface = DibSurface::new(48, 48)?;
         let tray_icon = build_tray_icon();
         let taskbar_created_msg = RegisterWindowMessageW(to_wide("TaskbarCreated").as_ptr());
 
@@ -1382,17 +1722,22 @@ pub fn run(initial_pet: PetBundle, cli_file_to_forward: Option<&Path>) -> Result
 
         let mut app = Box::new(AppState {
             hwnd,
+            toy_hwnd,
             engine,
             desktop,
             surface,
+            toy_surface,
             tray_icon,
             taskbar_created_msg,
             global_hooks: vec![h_fg, h_min, h_move],
             target_hook: null_mut(),
             hooked_target: null_mut(),
+            last_fg_hwnd: null_mut(),
             reposition_queued: false,
             dragging_pet: false,
+            dragging_toy: false,
             last_visible: false,
+            last_toy_visible: false,
             last_capture_excluded: false,
             current_timer_ms: None,
         });
@@ -1414,6 +1759,7 @@ pub fn run(initial_pet: PetBundle, cli_file_to_forward: Option<&Path>) -> Result
             DispatchMessageW(&msg);
         }
 
+        DestroyWindow(toy_hwnd);
         DestroyWindow(hwnd);
         APP.with(|cell| {
             *cell.borrow_mut() = None;

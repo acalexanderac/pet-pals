@@ -2,6 +2,10 @@ use crate::blit::render_to_dib;
 use crate::format::{ActionSpec, PetBundle};
 use crate::particles::{ParticleKind, ParticlePool};
 use crate::perch::{Shelf, ShelfKind, canvas_size, foot_to_canvas_origin, resolve_scale, solve_shelf};
+use crate::toy::{
+    TOY_RADIUS_PX, ToyKind, ToyMotion, ToyOut, ToyState, render_toy_to_dib, toy_canvas_size,
+    toy_center_to_origin,
+};
 use crate::types::{
     ActionKind, CELL_OFFSET_X, Desktop, Event, LoopMode, MenuCmd, Out, PerchMode,
     PersonalityPreset, PointerEv, PxPoint, PxSize, ScaleMode,
@@ -100,6 +104,11 @@ pub struct Engine {
     last_origin: PxPoint,
     last_frame_index: u32,
     last_flip_x: bool,
+
+    // Interactive desktop toy
+    toy: Option<ToyState>,
+    toy_carry_target_x: Option<f32>,
+    next_quick_toy_idx: usize,
 }
 
 impl Engine {
@@ -126,6 +135,7 @@ impl Engine {
             },
             pet.manifest.anchor,
             scale,
+            matches!(shelf.kind, ShelfKind::Window(_)),
         );
 
         Self {
@@ -169,6 +179,9 @@ impl Engine {
             last_origin: origin,
             last_frame_index: u32::MAX,
             last_flip_x: false,
+            toy: None,
+            toy_carry_target_x: None,
+            next_quick_toy_idx: 0,
         }
     }
 
@@ -204,6 +217,46 @@ impl Engine {
         self.paused
     }
 
+    pub fn active_toy(&self) -> Option<ToyKind> {
+        self.toy.map(|t| t.kind)
+    }
+
+    pub fn next_quick_toy(&mut self) -> ToyKind {
+        let kind = ToyKind::ALL[self.next_quick_toy_idx % ToyKind::ALL.len()];
+        self.next_quick_toy_idx = (self.next_quick_toy_idx + 1) % ToyKind::ALL.len();
+        kind
+    }
+
+    fn is_toy_running(&self, now_ms: u64) -> bool {
+        if self.motion != MotionMode::Perched {
+            return false;
+        }
+        let Some(toy) = self.toy else {
+            return false;
+        };
+        match toy.motion {
+            ToyMotion::Carried => true,
+            ToyMotion::Airborne | ToyMotion::Resting => {
+                toy.play_rounds_left > 0
+                    && now_ms >= toy.pet_cooldown_until_ms
+                    && (toy.x - self.foot_x_fp).abs() > 14.0 * self.scale as f32
+            }
+            ToyMotion::Dragged { .. } => false,
+        }
+    }
+
+    pub fn render_current_toy(&mut self, dst: &mut [u32]) {
+        if let Some(toy) = self.toy.as_mut() {
+            let rot = toy.rot_step();
+            render_toy_to_dib(toy.kind, rot, self.scale, dst);
+            toy.last_rot_step = rot;
+            toy.last_kind = toy.kind;
+            toy.dirty_pixels = false;
+        } else {
+            dst.fill(0);
+        }
+    }
+
     pub fn load_pet(&mut self, pet: PetBundle, now_ms: u64, desk: &dyn Desktop) -> Out {
         self.personality = pet.manifest.personality.preset;
         self.pet = pet;
@@ -217,7 +270,10 @@ impl Engine {
     }
 
     pub fn render_current_frame(&mut self, dst: &mut [u32]) {
-        let visual_action = if self.stroll_target_rel.is_some() && self.motion == MotionMode::Perched {
+        let toy_running = self.is_toy_running(self.last_tick_ms);
+        let visual_action = if (self.stroll_target_rel.is_some() || toy_running)
+            && self.motion == MotionMode::Perched
+        {
             ActionKind::Zoomin
         } else {
             self.action
@@ -259,6 +315,7 @@ impl Engine {
             | Event::TargetMoved { now_ms }
             | Event::TargetGone { now_ms }
             | Event::DisplaysChanged { now_ms } => {
+                self.visible = !desk.quiet_mode();
                 self.recompute_shelf(desk, false);
                 self.build_out(now_ms)
             }
@@ -283,6 +340,10 @@ impl Engine {
             }
             Event::Pointer { now_ms, ev } => {
                 self.handle_pointer(now_ms, ev, desk);
+                self.build_out(now_ms)
+            }
+            Event::ToyPointer { now_ms, ev } => {
+                self.handle_toy_pointer(now_ms, ev);
                 self.build_out(now_ms)
             }
             Event::Tick { now_ms } => {
@@ -341,10 +402,154 @@ impl Engine {
                 self.recompute_shelf(desk, true);
                 self.set_action(ActionKind::Sit, now_ms, 12_000);
             }
+            MenuCmd::ThrowToy(kind) => {
+                self.throw_toy(kind, now_ms, desk);
+            }
+            MenuCmd::ClearToy => {
+                self.toy = None;
+                self.toy_carry_target_x = None;
+            }
             MenuCmd::ResetDefaultPet => {
                 let dawg = crate::dawg::default_dawg_bundle();
                 self.load_pet(dawg, now_ms, desk);
             }
+        }
+    }
+
+    fn toy_floor_y(&self) -> f32 {
+        self.shelf.surface_y as f32 - TOY_RADIUS_PX * self.scale as f32
+    }
+
+    fn throw_toy(&mut self, kind: ToyKind, now_ms: u64, desk: &dyn Desktop) {
+        self.toy_carry_target_x = None;
+        self.stroll_target_rel = None;
+
+        let shelf_mid = (self.shelf.min_x + self.shelf.max_x) as f32 * 0.5;
+        let dir = if self.foot_x_fp < shelf_mid { 1.0 } else { -1.0 };
+        let floor_y = self.toy_floor_y();
+
+        // Spawn slightly above the shelf near the pet (or cursor if on the same shelf side) and arc across!
+        let (spawn_x, spawn_y, vx, vy) = if let Some(cur) = desk.cursor() {
+            let cx = (cur.x as f32).clamp(self.shelf.min_x as f32, self.shelf.max_x as f32);
+            let cy = (cur.y as f32).clamp(
+                self.shelf.monitor_rect.top as f32 + 24.0,
+                floor_y - 24.0 * self.scale as f32,
+            );
+            let throw_dir = if (cx - self.foot_x_fp).abs() < 80.0 {
+                dir
+            } else if cx > shelf_mid {
+                -1.0
+            } else {
+                1.0
+            };
+            (cx, cy, throw_dir * (300.0 + self.rng.next_f32() * 140.0), -260.0)
+        } else {
+            let sx = (self.foot_x_fp + dir * 24.0 * self.scale as f32)
+                .clamp(self.shelf.min_x as f32, self.shelf.max_x as f32);
+            let sy = (floor_y - 44.0 * self.scale as f32).max(self.shelf.monitor_rect.top as f32 + 20.0);
+            (sx, sy, dir * (340.0 + self.rng.next_f32() * 120.0), -320.0)
+        };
+
+        self.toy = Some(ToyState::new(kind, spawn_x, spawn_y, vx, vy, now_ms));
+        self.facing_right = spawn_x >= self.foot_x_fp;
+        self.energy = (self.energy + 0.25).min(1.0);
+        self.particles.spawn(ParticleKind::Exclaim, 32.0, 15.0, 0.0, -10.0, 650);
+        if self.action == ActionKind::Sleep || self.action == ActionKind::Sit {
+            self.set_action(ActionKind::Idle, now_ms, 8_000);
+        }
+        self.dirty_pixels = true;
+    }
+
+    fn handle_toy_pointer(&mut self, now_ms: u64, ev: PointerEv) {
+        let Some(toy) = self.toy.as_mut() else {
+            return;
+        };
+        match ev {
+            PointerEv::Down { screen, .. } => {
+                self.toy_carry_target_x = None;
+                toy.motion = ToyMotion::Dragged {
+                    grab_dx: toy.x.round() as i32 - screen.x,
+                    grab_dy: toy.y.round() as i32 - screen.y,
+                };
+                toy.vx = 0.0;
+                toy.vy = 0.0;
+                toy.last_drag_x = toy.x;
+                toy.last_drag_y = toy.y;
+                toy.last_drag_ms = now_ms;
+                toy.drag_vx = 0.0;
+                toy.drag_vy = 0.0;
+                toy.play_rounds_left = 4;
+                toy.dirty_place = true;
+                if self.action == ActionKind::Sleep {
+                    self.set_action(ActionKind::Idle, now_ms, 8_000);
+                }
+            }
+            PointerEv::Move { screen, .. } => {
+                if let ToyMotion::Dragged { grab_dx, grab_dy } = toy.motion {
+                    let nx = (screen.x + grab_dx) as f32;
+                    let ny = (screen.y + grab_dy) as f32;
+                    let dt_ms = now_ms.saturating_sub(toy.last_drag_ms);
+                    if dt_ms >= 8 {
+                        let dt_s = (dt_ms as f32 / 1000.0).max(0.008);
+                        let inst_vx = ((nx - toy.last_drag_x) / dt_s).clamp(-1400.0, 1400.0);
+                        let inst_vy = ((ny - toy.last_drag_y) / dt_s).clamp(-1400.0, 1400.0);
+                        // Exponentially smooth velocity so quick flicks feel crisp and natural
+                        toy.drag_vx = toy.drag_vx * 0.35 + inst_vx * 0.65;
+                        toy.drag_vy = toy.drag_vy * 0.35 + inst_vy * 0.65;
+                        toy.last_drag_x = nx;
+                        toy.last_drag_y = ny;
+                        toy.last_drag_ms = now_ms;
+                    }
+                    toy.x = nx;
+                    toy.y = ny;
+                    toy.dirty_place = true;
+                    // Pet watches the toy in your hand!
+                    let want_right = nx >= self.foot_x_fp;
+                    if want_right != self.facing_right {
+                        self.facing_right = want_right;
+                        self.dirty_pixels = true;
+                    }
+                }
+            }
+            PointerEv::Up { .. } => {
+                if let ToyMotion::Dragged { .. } = toy.motion {
+                    // Decay stale drag velocity if user held still before releasing
+                    let stale_ms = now_ms.saturating_sub(toy.last_drag_ms);
+                    let (mut vx, mut vy) = if stale_ms > 90 {
+                        (0.0, 0.0)
+                    } else {
+                        (toy.drag_vx, toy.drag_vy)
+                    };
+                    // Quick click without dragging = cute playful toss across the shelf!
+                    if vx.hypot(vy) < 90.0 {
+                        let shelf_mid = (self.shelf.min_x + self.shelf.max_x) as f32 * 0.5;
+                        let dir = if toy.x < shelf_mid { 1.0 } else { -1.0 };
+                        vx = dir * (280.0 + self.rng.next_f32() * 140.0);
+                        vy = -340.0;
+                    }
+                    toy.vx = vx.clamp(-1400.0, 1400.0);
+                    toy.vy = vy.clamp(-1400.0, 1000.0);
+                    toy.motion = ToyMotion::Airborne;
+                    toy.play_rounds_left = 4;
+                    toy.pet_cooldown_until_ms = now_ms + 180;
+                    toy.dirty_place = true;
+                    self.particles.spawn(ParticleKind::Exclaim, 32.0, 15.0, 0.0, -10.0, 600);
+                    self.dirty_pixels = true;
+                }
+            }
+            PointerEv::DoubleClick { .. } => {
+                let shelf_mid = (self.shelf.min_x + self.shelf.max_x) as f32 * 0.5;
+                let dir = if toy.x < shelf_mid { 1.0 } else { -1.0 };
+                toy.motion = ToyMotion::Airborne;
+                toy.vx = dir * 420.0;
+                toy.vy = -520.0;
+                toy.play_rounds_left = 4;
+                toy.pet_cooldown_until_ms = now_ms + 200;
+                toy.dirty_place = true;
+                self.particles.spawn(ParticleKind::Heart, 32.0, 16.0, 2.0, -12.0, 1000);
+                self.dirty_pixels = true;
+            }
+            PointerEv::Hover { .. } => {}
         }
     }
 
@@ -472,8 +677,11 @@ impl Engine {
             self.dirty_pixels = true;
         }
 
+        // Advance toy physics & autonomous fetch/bat play loop!
+        let toy_took_control = self.step_toy_and_chase(now_ms, dt_ms, desk);
+
         // Advance horizontal motion during Zoomies or casual autonomous Strolling!
-        if self.motion == MotionMode::Perched && self.action == ActionKind::Zoomin {
+        if !toy_took_control && self.motion == MotionMode::Perched && self.action == ActionKind::Zoomin {
             if let Some(motion) = self.pet.action(ActionKind::Zoomin).motion {
                 let speed_px = motion.speed * self.scale as f32;
                 let dt_s = dt_ms as f32 / 1000.0;
@@ -505,7 +713,7 @@ impl Engine {
                     );
                 }
             }
-        } else if self.motion == MotionMode::Perched {
+        } else if !toy_took_control && self.motion == MotionMode::Perched {
             if let Some(target_rel) = self.stroll_target_rel {
                 let span = (self.shelf.max_x - self.shelf.min_x).max(0) as f32;
                 let target_x = self.shelf.min_x as f32 + span * target_rel;
@@ -537,14 +745,17 @@ impl Engine {
             }
         }
 
-        // Step animation frame clock (relaxed trotting cadence during casual stroll).
+        // Step animation frame clock (snappy sprint while chasing toy, relaxed trot while strolling).
+        let is_toy_running = self.is_toy_running(now_ms);
         let is_strolling = self.stroll_target_rel.is_some() && self.motion == MotionMode::Perched;
-        let spec = if is_strolling {
+        let spec = if is_toy_running || is_strolling {
             self.pet.action(ActionKind::Zoomin).clone()
         } else {
             self.pet.action(self.action).clone()
         };
-        let frame_ms = if is_strolling {
+        let frame_ms = if is_toy_running {
+            85u64
+        } else if is_strolling {
             145u64
         } else {
             spec.ms.ms_for(self.frame_step) as u64
@@ -594,9 +805,206 @@ impl Engine {
         }
 
         // Markov behavior transitions when the current state's timer expires.
-        if self.motion == MotionMode::Perched && now_ms >= self.next_decision_ms && !self.target_dragging {
+        if !toy_took_control
+            && self.motion == MotionMode::Perched
+            && now_ms >= self.next_decision_ms
+            && !self.target_dragging
+        {
             self.choose_next_action(now_ms, desk);
         }
+    }
+
+    /// Step active toy physics and pet chase/bat/carry reactions. Returns true when toy play owns
+    /// the pet's horizontal movement for this tick.
+    fn step_toy_and_chase(&mut self, now_ms: u64, dt_ms: u32, desk: &dyn Desktop) -> bool {
+        let Some(mut toy) = self.toy else {
+            self.toy_carry_target_x = None;
+            return false;
+        };
+
+        let dt_s = dt_ms as f32 / 1000.0;
+        let floor_y = self.toy_floor_y();
+        let min_x = self.shelf.min_x as f32;
+        let max_x = self.shelf.max_x as f32;
+        let top_y = self.shelf.monitor_rect.top as f32 + TOY_RADIUS_PX * self.scale as f32;
+        let mut took_control = false;
+
+        match toy.motion {
+            ToyMotion::Airborne => {
+                toy.vy += 1750.0 * dt_s;
+                toy.x += toy.vx * dt_s;
+                toy.y += toy.vy * dt_s;
+                toy.spin_phase += (toy.vx / (20.0 * self.scale as f32).max(1.0)) * dt_s;
+
+                if toy.x <= min_x {
+                    toy.x = min_x;
+                    toy.vx = toy.vx.abs() * 0.72;
+                } else if toy.x >= max_x {
+                    toy.x = max_x;
+                    toy.vx = -toy.vx.abs() * 0.72;
+                }
+                if toy.y < top_y {
+                    toy.y = top_y;
+                    toy.vy = toy.vy.abs() * 0.45;
+                }
+
+                if toy.y >= floor_y {
+                    toy.y = floor_y;
+                    if toy.vy > 115.0 {
+                        toy.vy = -toy.vy * toy.elasticity();
+                        toy.vx *= 0.86;
+                    } else {
+                        toy.vy = 0.0;
+                        let damp = toy.friction().powf(dt_s * 60.0);
+                        toy.vx *= damp;
+                        if toy.vx.abs() < 14.0 {
+                            toy.vx = 0.0;
+                            toy.motion = ToyMotion::Resting;
+                        }
+                    }
+                }
+                toy.dirty_place = true;
+            }
+            ToyMotion::Resting => {
+                // Keep resting toy cleanly anchored to shelf bounds
+                let clamped_x = toy.x.clamp(min_x, max_x);
+                if (clamped_x - toy.x).abs() > 0.5 || (floor_y - toy.y).abs() > 0.5 {
+                    toy.x = clamped_x;
+                    toy.y = floor_y;
+                    toy.dirty_place = true;
+                }
+            }
+            ToyMotion::Dragged { .. } => {
+                // User is dragging the toy — pet watches eagerly!
+                let want_right = toy.x >= self.foot_x_fp;
+                if want_right != self.facing_right {
+                    self.facing_right = want_right;
+                    self.dirty_pixels = true;
+                }
+            }
+            ToyMotion::Carried => {
+                if self.motion != MotionMode::Perched {
+                    // User picked up the pet while carrying -> drop the toy gently!
+                    toy.motion = ToyMotion::Airborne;
+                    toy.vx = if self.facing_right { 70.0 } else { -70.0 };
+                    toy.vy = -120.0;
+                    self.toy_carry_target_x = None;
+                } else {
+                    took_control = true;
+                    let target_x = self
+                        .toy_carry_target_x
+                        .unwrap_or((min_x + max_x) * 0.5)
+                        .clamp(min_x, max_x);
+                    let diff = target_x - self.foot_x_fp;
+                    let trot_speed = 64.0 * self.scale as f32;
+                    let step_px = trot_speed * dt_s;
+                    if diff.abs() <= step_px.max(4.0) {
+                        self.foot_x_fp = target_x;
+                        let span = (max_x - min_x).max(1.0);
+                        self.rel_x = ((self.foot_x_fp - min_x) / span).clamp(0.0, 1.0);
+                        self.dirty_place = true;
+
+                        // Drop the toy right in front of the user with a happy hop!
+                        let drop_dir = if self.facing_right { 1.0 } else { -1.0 };
+                        toy.motion = ToyMotion::Airborne;
+                        toy.vx = drop_dir * 85.0;
+                        toy.vy = -145.0;
+                        toy.play_rounds_left = toy.play_rounds_left.saturating_sub(1);
+                        toy.pet_cooldown_until_ms = now_ms + 1_350;
+                        self.toy_carry_target_x = None;
+                        self.affection = (self.affection + 0.08).min(1.0);
+                        self.particles.spawn(ParticleKind::Heart, 32.0, 16.0, 2.0, -13.0, 1_100);
+                        self.set_action(ActionKind::Play, now_ms, 1_800);
+                    } else {
+                        let dir = diff.signum();
+                        self.foot_x_fp = (self.foot_x_fp + dir * step_px).clamp(min_x, max_x);
+                        self.facing_right = dir > 0.0;
+                        let span = (max_x - min_x).max(1.0);
+                        self.rel_x = ((self.foot_x_fp - min_x) / span).clamp(0.0, 1.0);
+                        self.dirty_place = true;
+                    }
+                    // Snug mouth position while carrying
+                    let mouth_dx = if self.facing_right { 11.0 } else { -11.0 } * self.scale as f32;
+                    toy.x = (self.foot_x_fp + mouth_dx).clamp(min_x, max_x);
+                    toy.y = self.foot_y_fp - 14.0 * self.scale as f32;
+                    toy.dirty_place = true;
+                }
+            }
+        }
+
+        // Autonomous chase & play when perched and the toy still has excitement rounds left!
+        if self.motion == MotionMode::Perched
+            && matches!(toy.motion, ToyMotion::Airborne | ToyMotion::Resting)
+            && toy.play_rounds_left > 0
+            && now_ms >= toy.pet_cooldown_until_ms
+            && !self.target_dragging
+        {
+            took_control = true;
+            let diff = toy.x - self.foot_x_fp;
+            let catch_reach = 18.0 * self.scale as f32;
+            let height_reach = 28.0 * self.scale as f32;
+
+            if diff.abs() <= catch_reach && (floor_y - toy.y).abs() <= height_reach {
+                // Caught the toy! Either bat it back across the shelf or carry & fetch it!
+                self.facing_right = diff >= 0.0;
+                self.energy = (self.energy - 0.04).max(0.1);
+                let span = (max_x - min_x).max(1.0);
+                let should_carry = self.rng.next_f32() < 0.38 && span > 96.0 * self.scale as f32;
+
+                if should_carry {
+                    toy.motion = ToyMotion::Carried;
+                    let shelf_mid = (min_x + max_x) * 0.5;
+                    let fetch_x = desk
+                        .cursor()
+                        .map(|c| (c.x as f32).clamp(min_x, max_x))
+                        .filter(|&cx| (cx - self.foot_x_fp).abs() > 72.0 * self.scale as f32)
+                        .unwrap_or_else(|| {
+                            if self.foot_x_fp > shelf_mid {
+                                min_x + span * 0.22
+                            } else {
+                                min_x + span * 0.78
+                            }
+                        });
+                    self.toy_carry_target_x = Some(fetch_x);
+                    self.particles.spawn(ParticleKind::Heart, 32.0, 17.0, 0.0, -12.0, 950);
+                    self.set_action(ActionKind::Idle, now_ms, 8_000);
+                } else {
+                    // Playful bat across the shelf!
+                    let shelf_mid = (min_x + max_x) * 0.5;
+                    let bat_dir = if toy.x > shelf_mid { -1.0 } else { 1.0 };
+                    toy.motion = ToyMotion::Airborne;
+                    toy.vx = bat_dir * (270.0 + self.rng.next_f32() * 190.0);
+                    toy.vy = -(250.0 + self.rng.next_f32() * 170.0);
+                    toy.play_rounds_left = toy.play_rounds_left.saturating_sub(1);
+                    toy.pet_cooldown_until_ms = now_ms + 900;
+                    self.facing_right = bat_dir > 0.0;
+                    self.particles.spawn(ParticleKind::Heart, 32.0, 16.0, bat_dir * 3.0, -13.0, 1_000);
+                    self.particles.spawn(ParticleKind::Dust, 32.0, 58.0, -bat_dir * 12.0, -4.0, 320);
+                    let settle_dur = if toy.play_rounds_left == 0 { 6_000 } else { 1_100 };
+                    self.set_action(ActionKind::Play, now_ms, settle_dur);
+                }
+                toy.dirty_place = true;
+            } else if diff.abs() > 6.0 {
+                // Sprint eagerly toward the toy!
+                let dir = diff.signum();
+                let chase_speed = 98.0 * self.scale as f32;
+                let step_px = (chase_speed * dt_s).min(diff.abs());
+                self.foot_x_fp = (self.foot_x_fp + dir * step_px).clamp(min_x, max_x);
+                self.facing_right = dir > 0.0;
+                let span = (max_x - min_x).max(1.0);
+                self.rel_x = ((self.foot_x_fp - min_x) / span).clamp(0.0, 1.0);
+                self.dirty_place = true;
+                if self.action == ActionKind::Sleep {
+                    self.set_action(ActionKind::Idle, now_ms, 8_000);
+                }
+            }
+        }
+
+        if toy.rot_step() != toy.last_rot_step || toy.kind != toy.last_kind {
+            toy.dirty_pixels = true;
+        }
+        self.toy = Some(toy);
+        took_control
     }
 
     fn afk_sleep_ms(&self) -> u64 {
@@ -772,6 +1180,10 @@ impl Engine {
             self.scale = new_scale;
             self.dirty_pixels = true;
             self.dirty_place = true;
+            if let Some(toy) = self.toy.as_mut() {
+                toy.dirty_pixels = true;
+                toy.dirty_place = true;
+            }
         }
 
         if new_shelf != self.shelf || force_snap {
@@ -788,23 +1200,87 @@ impl Engine {
                     self.dirty_pixels = true;
                 }
             }
+            let floor_y = self.toy_floor_y();
+            let min_x = self.shelf.min_x as f32;
+            let max_x = self.shelf.max_x as f32;
+            if let Some(toy) = self.toy.as_mut() {
+                if toy.motion == ToyMotion::Resting {
+                    toy.x = toy.x.clamp(min_x, max_x);
+                    toy.y = floor_y;
+                    toy.dirty_place = true;
+                }
+            }
         }
     }
 
     fn build_out(&mut self, now_ms: u64) -> Out {
-        let origin = foot_to_canvas_origin(
+        // Always keep perched foot X strictly inside the current shelf bounds.
+        if self.motion == MotionMode::Perched {
+            self.foot_x_fp = self
+                .foot_x_fp
+                .clamp(self.shelf.min_x as f32, self.shelf.max_x as f32);
+        }
+        let (w, h) = canvas_size(self.scale);
+        let apply_sink = matches!(self.shelf.kind, ShelfKind::Window(_));
+        let mut origin = foot_to_canvas_origin(
             PxPoint {
                 x: self.foot_x_fp.round() as i32,
                 y: self.foot_y_fp.round() as i32,
             },
             self.pet.manifest.anchor,
             self.scale,
+            apply_sink,
         );
+        if self.motion == MotionMode::Perched {
+            let max_origin_x = (self.shelf.monitor_work.right - w as i32)
+                .max(self.shelf.monitor_work.left);
+            let max_origin_y = (self.shelf.monitor_rect.bottom - h as i32)
+                .max(self.shelf.monitor_rect.top);
+            origin.x = origin.x.clamp(self.shelf.monitor_work.left, max_origin_x);
+            origin.y = origin.y.clamp(self.shelf.monitor_rect.top, max_origin_y);
+        }
         if origin != self.last_origin {
             self.last_origin = origin;
             self.dirty_place = true;
         }
-        let (w, h) = canvas_size(self.scale);
+
+        // Compute interactive toy window output (strictly clamped inside monitor rect).
+        let (toy_w, toy_h) = toy_canvas_size(self.scale);
+        let mut toy_active_anim = false;
+        let toy_out = if let Some(toy) = self.toy.as_mut() {
+            let mut toy_origin = toy_center_to_origin(toy.x, toy.y, self.scale);
+            if !matches!(toy.motion, ToyMotion::Dragged { .. }) {
+                let max_tx = (self.shelf.monitor_work.right - toy_w as i32)
+                    .max(self.shelf.monitor_work.left);
+                let max_ty = (self.shelf.monitor_rect.bottom - toy_h as i32)
+                    .max(self.shelf.monitor_rect.top);
+                toy_origin.x = toy_origin.x.clamp(self.shelf.monitor_work.left, max_tx);
+                toy_origin.y = toy_origin.y.clamp(self.shelf.monitor_rect.top, max_ty);
+            }
+            if toy_origin != toy.last_origin {
+                toy.last_origin = toy_origin;
+                toy.dirty_place = true;
+            }
+            toy_active_anim = matches!(toy.motion, ToyMotion::Airborne | ToyMotion::Carried)
+                || (toy.motion == ToyMotion::Resting && toy.play_rounds_left > 0);
+            let out = ToyOut {
+                visible: self.visible,
+                dirty_pixels: toy.dirty_pixels,
+                dirty_place: toy.dirty_place,
+                origin: toy_origin,
+                size: PxSize { w: toy_w, h: toy_h },
+            };
+            toy.dirty_place = false;
+            out
+        } else {
+            ToyOut {
+                visible: false,
+                dirty_pixels: false,
+                dirty_place: false,
+                origin: PxPoint::default(),
+                size: PxSize { w: toy_w, h: toy_h },
+            }
+        };
 
         // Compute optimal next wakeup timer (0 wakeups when hidden/paused/suspended!).
         let next_wake_ms = if self.paused || self.suspended {
@@ -815,8 +1291,9 @@ impl Engine {
         } else if matches!(self.motion, MotionMode::Falling { .. })
             || self.action == ActionKind::Zoomin
             || self.stroll_target_rel.is_some()
+            || toy_active_anim
         {
-            Some(33) // smooth ~30fps horizontal stroll/sprint / gravity fall
+            Some(33) // smooth ~30fps horizontal stroll/sprint / gravity fall / toy fetch
         } else if self.particles.has_active() {
             Some(50) // crisp 20fps floating particles
         } else {
@@ -837,6 +1314,7 @@ impl Engine {
             opacity: self.opacity,
             click_through_all: false,
             capture_excluded: self.capture_excluded,
+            toy: toy_out,
             next_wake_ms,
         };
         self.dirty_place = false;
@@ -1028,5 +1506,155 @@ mod tests {
             }
         }
         assert!(moved, "pet should autonomously walk/roam across the shelf");
+    }
+
+    #[test]
+    fn never_walks_off_monitor_edges_or_sinks_below_taskbar() {
+        // Window extending way off both monitor edges
+        let wide_win = WinInfo {
+            id: 99,
+            frame: Rect {
+                left: -300,
+                top: 200,
+                right: 2400,
+                bottom: 950,
+            },
+            state: WinState::Normal,
+            is_dragging: false,
+        };
+        let mut desk = base_desktop(Some(wide_win));
+        let mut engine = Engine::new(default_dawg_bundle(), 1000, &desk);
+        // Trigger zoomies and simulate 6 seconds across both boundaries
+        engine.step(
+            Event::Menu {
+                now_ms: 1050,
+                cmd: MenuCmd::ForceAction(ActionKind::Zoomin),
+            },
+            &desk,
+        );
+        let mut t = 1050u64;
+        for _ in 0..180 {
+            t += 33;
+            let out = engine.step(Event::Tick { now_ms: t }, &desk);
+            assert!(out.origin.x >= 0, "origin.x went negative: {}", out.origin.x);
+            assert!(
+                out.origin.x + out.size.w as i32 <= 1920,
+                "canvas exceeded monitor right: {} + {}",
+                out.origin.x,
+                out.size.w
+            );
+        }
+
+        // Now switch to Taskbar: feet must rest flush at work.bottom (1032) without sinking
+        desk.target = None;
+        let out = engine.step(Event::TargetChanged { now_ms: t + 50 }, &desk);
+        assert_eq!(engine.shelf.kind, ShelfKind::Taskbar);
+        let anchor = engine.pet().manifest.anchor;
+        let paw_bottom_y = out.origin.y + (crate::types::CELL_OFFSET_Y + anchor.foot[1] + 1) * out.scale as i32;
+        assert_eq!(paw_bottom_y, 1032, "paws must stand flush on taskbar top");
+    }
+
+    #[test]
+    fn restores_visibility_immediately_on_target_change() {
+        let mut desk = base_desktop(None);
+        let mut engine = Engine::new(default_dawg_bundle(), 1000, &desk);
+
+        desk.quiet = true;
+        let hidden = engine.step(Event::Tick { now_ms: 1100 }, &desk);
+        assert!(!hidden.visible);
+
+        // Alt+Tabbing out of fullscreen fires TargetChanged before the next tick
+        desk.quiet = false;
+        let restored = engine.step(Event::TargetChanged { now_ms: 1120 }, &desk);
+        assert!(restored.visible, "TargetChanged must immediately restore visibility");
+    }
+
+    #[test]
+    fn toy_throw_chase_fetch_and_auto_chill() {
+        let desk = base_desktop(None);
+        let mut engine = Engine::new(default_dawg_bundle(), 1000, &desk);
+
+        // Verify all 4 toy sprites render non-empty crisp pixels
+        for kind in ToyKind::ALL {
+            let out = engine.step(
+                Event::Menu {
+                    now_ms: 1050,
+                    cmd: MenuCmd::ThrowToy(kind),
+                },
+                &desk,
+            );
+            assert!(out.toy.visible);
+            let mut dib = vec![0u32; (out.toy.size.w * out.toy.size.h) as usize];
+            engine.render_current_toy(&mut dib);
+            assert!(dib.iter().any(|&p| p != 0), "toy {kind:?} rendered empty");
+        }
+
+        // Simulate 25 seconds of fetch/bat play; toy must stay on-screen and eventually auto-chill!
+        let mut t = 1100u64;
+        let start_x = engine.foot_x_fp;
+        let mut pet_moved = false;
+        let mut auto_chilled = false;
+        for _ in 0..760 {
+            t += 33;
+            let out = engine.step(Event::Tick { now_ms: t }, &desk);
+            assert!(out.toy.visible);
+            assert!(out.toy.origin.x >= 0 && out.toy.origin.x + out.toy.size.w as i32 <= 1920);
+            if (engine.foot_x_fp - start_x).abs() > 40.0 {
+                pet_moved = true;
+            }
+            if let Some(toy) = engine.toy {
+                if toy.play_rounds_left == 0 && toy.motion == ToyMotion::Resting {
+                    auto_chilled = true;
+                    break;
+                }
+            }
+        }
+        assert!(pet_moved, "pet should chase the thrown toy");
+        assert!(auto_chilled, "toy should settle into auto-chill after play rounds");
+
+        // Grabbing and flinging the toy re-triggers play rounds
+        engine.step(
+            Event::ToyPointer {
+                now_ms: t + 20,
+                ev: PointerEv::Down {
+                    screen: PxPoint { x: 500, y: 980 },
+                    local: PxPoint { x: 24, y: 24 },
+                },
+            },
+            &desk,
+        );
+        engine.step(
+            Event::ToyPointer {
+                now_ms: t + 50,
+                ev: PointerEv::Move {
+                    screen: PxPoint { x: 580, y: 900 },
+                    local: PxPoint { x: 24, y: 24 },
+                },
+            },
+            &desk,
+        );
+        engine.step(
+            Event::ToyPointer {
+                now_ms: t + 70,
+                ev: PointerEv::Up {
+                    screen: PxPoint { x: 580, y: 900 },
+                    local: PxPoint { x: 24, y: 24 },
+                },
+            },
+            &desk,
+        );
+        assert_eq!(engine.toy.unwrap().motion, ToyMotion::Airborne);
+        assert!(engine.toy.unwrap().play_rounds_left > 0);
+
+        // ClearToy puts it away cleanly
+        let cleared = engine.step(
+            Event::Menu {
+                now_ms: t + 100,
+                cmd: MenuCmd::ClearToy,
+            },
+            &desk,
+        );
+        assert!(!cleared.toy.visible);
+        assert!(engine.active_toy().is_none());
     }
 }
