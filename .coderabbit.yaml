@@ -12,11 +12,34 @@ reviews:
   auto_review:
     enabled: true
     drafts: false
+    ignore_usernames:
+      - "dependabot[bot]"
+  pre_merge_checks:
+    docstrings:
+      mode: "off"
   path_filters:
     - "!pets/*.petpal"
     - "!studio/src/rigs/stardewData.ts"
     - "!studio/dist/**"
+    - "!studio/public/*.png"
+    - "!studio/bun.lock"
+    - "!Cargo.lock"
     - "!target/**"
+  tools:
+    gitleaks:
+      enabled: true
+    semgrep:
+      enabled: true
+    osvScanner:
+      enabled: true
+    actionlint:
+      enabled: true
+    clippy:
+      enabled: true
+    shellcheck:
+      enabled: true
+    yamllint:
+      enabled: true
   path_instructions:
     - path: "crates/petpal-core/**/*.rs"
       instructions: |
@@ -36,7 +59,10 @@ reviews:
         Hold changes to AGENTS.md Studio invariants:
         - Zero runtime dependencies in studio/package.json.
         - Default pet photo processing and rig baking must stay 100% client-side with zero uploads.
-        - Any BYO AI feature must remain strictly opt-in with session-only API keys (never saved to localStorage).
+        - Any BYO AI feature must remain strictly opt-in with session-only API keys (never saved to localStorage or URL query strings).
+    - path: ".github/workflows/**/*.{yml,yaml}"
+      instructions: |
+        Verify least-privilege permissions, persist-credentials: false on checkout, explicit timeout-minutes, and no unquoted untrusted GitHub expression interpolation inside run scripts.
 
 chat:
   auto_reply: true

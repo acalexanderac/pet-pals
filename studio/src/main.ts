@@ -689,6 +689,7 @@ function renderPresetGallery() {
     card.append(thumb, meta, dlBtn);
     card.addEventListener('click', () => selectPreset(preset.id));
     card.addEventListener('keydown', (e) => {
+      if (e.target !== card) return;
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault();
         selectPreset(preset.id);
