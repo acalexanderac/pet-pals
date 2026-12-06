@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  rust-windows:
+    name: Rust (Windows MSVC)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Check zero-network desktop invariant
+        shell: pwsh
+        run: |
+          $cargoTomls = Get-Content crates/*/Cargo.toml -Raw
+          if ($cargoTomls -match "(reqwest|ureq|hyper|tokio|wry|webview2|tauri|wgpu|egui)") {
+            Write-Error "Forbidden heavy or network crate found in crates/*/Cargo.toml!"
+            exit 1
+          }
+
+      - name: Run Rust workspace tests
+        run: cargo test --workspace
+
+      - name: Build release petpal.exe
+        run: cargo build --release --bin petpal
+
+      - name: Verify binary size budget (< 1 MB)
+        shell: pwsh
+        run: |
+          $exe = Get-Item target/release/petpal.exe
+          $kb = [math]::Round($exe.Length / 1KB, 1)
+          Write-Output "petpal.exe size: $kb KB"
+          echo "petpal.exe release binary size: **$kb KB**" >> $env:GITHUB_STEP_SUMMARY
+          if ($exe.Length -gt 1048576) {
+            Write-Error "petpal.exe exceeded 1 MB binary budget ($kb KB)!"
+            exit 1
+          }
+
+  studio:
+    name: Web Studio (Bun)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: studio
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Verify zero runtime npm dependencies
+        run: |
+          bun -e '
+            const pkg = await Bun.file("package.json").json();
+            if (pkg.dependencies && Object.keys(pkg.dependencies).length > 0) {
+              console.error("studio/package.json must have zero runtime dependencies:", pkg.dependencies);
+              process.exit(1);
+            }
+          '
+
+      - name: Install dev dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck
+        run: bunx tsc --noEmit
+
+      - name: Run Studio unit tests
+        run: bun test
+
+      - name: Build production static bundle
+        run: bun run build

@@ -1,0 +1,50 @@
+name: Bug report
+description: Something in Pet Pals or the Web Studio isn't working as expected.
+labels: ["bug"]
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - Desktop runner (petpal.exe)
+        - Web Pet Studio (studio/)
+        - .petpal format / PNG Trading Card
+        - Other
+    validations:
+      required: true
+
+  - type: input
+    id: os
+    attributes:
+      label: Windows version & display setup
+      description: Windows version, monitor count, resolution, and DPI scaling (e.g. Windows 11 24H2, 1x 2560x1440 @ 100%).
+      placeholder: "Windows 11 24H2, 2560x1440 @ 100%"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch petpal.exe with ...
+        2. Alt+Tab / throw a toy / drag onto ...
+        3. Observe ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead
+      description: Screenshots, error output, or exact behavior observed.
+    validations:
+      required: true

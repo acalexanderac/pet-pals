@@ -1,0 +1,49 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+language: en-US
+tone_instructions: "Be concise, practical, and direct. Focus on bugs, memory/CPU regressions, Win32 safety, and security/privacy invariants rather than nitpicks."
+
+reviews:
+  profile: assertive
+  high_level_summary: true
+  review_status: false
+  collapse_walkthrough: true
+  request_changes_workflow: false
+  poem: false
+  auto_review:
+    enabled: true
+    drafts: false
+  path_filters:
+    - "!pets/*.petpal"
+    - "!studio/src/rigs/stardewData.ts"
+    - "!studio/dist/**"
+    - "!target/**"
+  path_instructions:
+    - path: "crates/petpal-core/**/*.rs"
+      instructions: |
+        Hold changes to AGENTS.md invariants:
+        - Keep petpal-core pure and OS-independent with unit tests for behavior changes.
+        - Enforce strict bounds/size/IHDR caps in format.rs when parsing untrusted .petpal ZIP or PNG files.
+        - Ensure pets and toys are clamped inside monitor work bounds and never sink below the taskbar.
+        - Keep timer wakeups lazy when idle/resting (0 wakeups when paused/suspended).
+    - path: "crates/petpal-win/**/*.rs"
+      instructions: |
+        Hold changes to AGENTS.md Win32 safety invariants:
+        - Release builds use panic = "abort". Never hold APP RefCell borrow_mut across re-entrant Win32 calls (SetCapture, ReleaseCapture, TrackPopupMenu, SetForegroundWindow, GetOpenFileNameW). Always use try_borrow_mut() + PostAction.
+        - Keep zero network/HTTP/WebView dependencies and <8 MB RAM footprint.
+        - Preserve Per-Monitor V2 DPI, EcoQoS, WDA_EXCLUDEFROMCAPTURE parity on pet + toy HWNDs, and Alt+Tab topmost handling.
+    - path: "studio/src/**/*.{ts,css}"
+      instructions: |
+        Hold changes to AGENTS.md Studio invariants:
+        - Zero runtime dependencies in studio/package.json.
+        - Default pet photo processing and rig baking must stay 100% client-side with zero uploads.
+        - Any BYO AI feature must remain strictly opt-in with session-only API keys (never saved to localStorage).
+
+chat:
+  auto_reply: true
+
+knowledge_base:
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - "AGENTS.md"
+      - "CONTRIBUTING.md"
