@@ -403,10 +403,10 @@ export function bakePet(recipe: PetRecipe): BakedPet {
       },
       zoomin: {
         frames: rowFrames(4),
-        ms: 85,
+        ms: [95, 115, 95, 105],
         loop: 'loop',
         weight: 1,
-        motion: { speed: 88, mirror: true },
+        motion: { speed: 74, mirror: true },
         particles: ['dust'],
       },
     },

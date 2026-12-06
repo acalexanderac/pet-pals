@@ -32,6 +32,7 @@ export class PreviewSandbox {
   private lastParticleMs = 0;
 
   private petX = 160;
+  private velX = 0;
   private facingRight = true;
   private zoomDir = 1;
   private strollTargetX: number | null = null;
@@ -173,17 +174,26 @@ export class PreviewSandbox {
     const [minX, maxX] = this.shelfBounds();
     this.petX = Math.max(minX, Math.min(maxX, this.petX));
 
-    // Horizontal motion: Zoomies or Strolling
+    // Horizontal motion: Zoomies (gallop surge + turnaround skid) or Strolling (ease-out trot)
     if (this.action === 'zoomin') {
-      const speed = 88 * this.scale;
-      this.petX += this.zoomDir * speed * dtS;
+      const strideMul = this.frameStep % 4 === 1 ? 1.22 : this.frameStep % 4 === 2 ? 1.08 : 0.86;
+      const baseSpeed = 74 * this.scale;
+      const desiredVx = this.zoomDir * baseSpeed * strideMul;
+      const accel = this.velX * desiredVx < 0 ? 780 * this.scale : 420 * this.scale;
+      const maxDv = accel * dtS;
+      this.velX += Math.max(-maxDv, Math.min(maxDv, desiredVx - this.velX));
+      this.petX += this.velX * dtS;
       if (this.petX <= minX) {
         this.petX = minX;
         this.zoomDir = 1;
+        this.velX = Math.min(baseSpeed * 0.35, Math.abs(this.velX) * 0.25);
+        this.spawnDust();
         this.spawnDust();
       } else if (this.petX >= maxX) {
         this.petX = maxX;
         this.zoomDir = -1;
+        this.velX = -Math.min(baseSpeed * 0.35, Math.abs(this.velX) * 0.25);
+        this.spawnDust();
         this.spawnDust();
       }
       this.facingRight = this.zoomDir > 0;
@@ -193,17 +203,26 @@ export class PreviewSandbox {
       }
     } else if (this.strollTargetX !== null) {
       const diff = this.strollTargetX - this.petX;
-      const stepPx = 28 * this.scale * dtS;
-      if (Math.abs(diff) <= Math.max(2, stepPx)) {
+      const dist = Math.abs(diff);
+      const maxTrot = 42 * this.scale;
+      const ease = Math.max(0.32, Math.min(1.0, dist / (24 * this.scale)));
+      const desiredVx = Math.sign(diff) * maxTrot * ease;
+      const maxDv = 300 * this.scale * dtS;
+      this.velX += Math.max(-maxDv, Math.min(maxDv, desiredVx - this.velX));
+      const stepPx = Math.abs(this.velX) * dtS;
+      if (dist <= Math.max(2.5, stepPx)) {
         this.petX = this.strollTargetX;
+        this.velX = 0;
         this.strollTargetX = null;
         this.action = Math.random() < 0.65 ? 'sit' : 'idle';
         this.frameStep = 0;
         this.nextDecisionMs = now + 4500 + Math.random() * 4500;
       } else {
-        this.petX += Math.sign(diff) * stepPx;
+        this.petX = Math.max(minX, Math.min(maxX, this.petX + this.velX * dtS));
         this.facingRight = diff >= 0;
       }
+    } else {
+      this.velX = 0;
     }
 
     // Ambient sleep/play particles
@@ -377,8 +396,14 @@ export class PreviewSandbox {
     const drawW = CELL_W * this.scale;
     const drawH = CELL_H * this.scale;
     const anchor = this.baked.manifest.anchor;
+    const runBobPx =
+      this.action === 'zoomin'
+        ? [0, -3, -1, 0][this.frameStep % 4]
+        : this.strollTargetX !== null
+          ? [0, -1, 0, -1][this.frameStep % 4]
+          : 0;
     const drawX = Math.round(this.petX - anchor.foot[0] * this.scale);
-    const drawY = Math.round(perchY - (anchor.foot[1] - anchor.sink) * this.scale);
+    const drawY = Math.round(perchY - (anchor.foot[1] - anchor.sink - runBobPx) * this.scale);
 
     ctx.save();
     if (this.halo) {

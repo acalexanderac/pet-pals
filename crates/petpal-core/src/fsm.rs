@@ -85,6 +85,7 @@ pub struct Engine {
     rel_x: f32,
     foot_x_fp: f32,
     foot_y_fp: f32,
+    vx_fp: f32,
     facing_right: bool,
     zoom_dir: f32, // +1.0 or -1.0
     /// When `Some(rel)`, Mochi casually walks/trots along the shelf to that spot on his own.
@@ -163,6 +164,7 @@ impl Engine {
             rel_x,
             foot_x_fp: foot_x,
             foot_y_fp: foot_y,
+            vx_fp: 0.0,
             facing_right: true,
             zoom_dir: 1.0,
             stroll_target_rel: None,
@@ -269,6 +271,23 @@ impl Engine {
         self.build_out(now_ms)
     }
 
+    fn run_bob_px(&self) -> i32 {
+        if self.motion != MotionMode::Perched {
+            return 0;
+        }
+        let is_toy_running = self.is_toy_running(self.last_tick_ms);
+        if self.action == ActionKind::Zoomin || is_toy_running {
+            // Crisp 1x-pixel gallop arc: ground push -> mid-air leap (-3) -> tucked gather (-1) -> land (0)
+            const GALLOP_ARC: [i32; 4] = [0, -3, -1, 0];
+            GALLOP_ARC[self.frame_step % GALLOP_ARC.len()]
+        } else if self.stroll_target_rel.is_some() {
+            const TROT_ARC: [i32; 4] = [0, -1, 0, -1];
+            TROT_ARC[self.frame_step % TROT_ARC.len()]
+        } else {
+            0
+        }
+    }
+
     pub fn render_current_frame(&mut self, dst: &mut [u32]) {
         let toy_running = self.is_toy_running(self.last_tick_ms);
         let visual_action = if (self.stroll_target_rel.is_some() || toy_running)
@@ -292,7 +311,7 @@ impl Engine {
             self.pet.manifest.sprite.columns,
             frame_idx,
             flip_x,
-            self.vertical_bob_px,
+            self.vertical_bob_px + self.run_bob_px(),
             self.sticker_halo,
             &self.particles,
             self.scale,
@@ -683,17 +702,36 @@ impl Engine {
         // Advance horizontal motion during Zoomies or casual autonomous Strolling!
         if !toy_took_control && self.motion == MotionMode::Perched && self.action == ActionKind::Zoomin {
             if let Some(motion) = self.pet.action(ActionKind::Zoomin).motion {
-                let speed_px = motion.speed * self.scale as f32;
                 let dt_s = dt_ms as f32 / 1000.0;
-                self.foot_x_fp += self.zoom_dir * speed_px * dt_s;
+                // Natural gallop stride surge: faster push-off/leap on frames 1-2, grounded plant on 0 & 3
+                let stride_mul = match self.frame_step % 4 {
+                    1 => 1.22,
+                    2 => 1.08,
+                    _ => 0.86,
+                };
+                let base_speed = motion.speed.min(78.0) * self.scale as f32;
+                let desired_vx = self.zoom_dir * base_speed * stride_mul;
+                // Smooth acceleration + crisp turnaround skid when reversing direction
+                let accel = if self.vx_fp * desired_vx < 0.0 {
+                    780.0 * self.scale as f32
+                } else {
+                    420.0 * self.scale as f32
+                };
+                let dv = desired_vx - self.vx_fp;
+                let max_dv = accel * dt_s;
+                self.vx_fp += dv.clamp(-max_dv, max_dv);
+                self.foot_x_fp += self.vx_fp * dt_s;
+
                 let mut turned = false;
                 if self.foot_x_fp <= self.shelf.min_x as f32 {
                     self.foot_x_fp = self.shelf.min_x as f32;
                     self.zoom_dir = 1.0;
+                    self.vx_fp = (self.vx_fp.abs() * 0.25).min(base_speed * 0.35);
                     turned = true;
                 } else if self.foot_x_fp >= self.shelf.max_x as f32 {
                     self.foot_x_fp = self.shelf.max_x as f32;
                     self.zoom_dir = -1.0;
+                    self.vx_fp = -(self.vx_fp.abs() * 0.25).min(base_speed * 0.35);
                     turned = true;
                 }
                 self.facing_right = self.zoom_dir > 0.0;
@@ -707,21 +745,38 @@ impl Engine {
                         ParticleKind::Dust,
                         dust_x,
                         58.0,
-                        -self.zoom_dir * 14.0,
-                        -5.0,
-                        320,
+                        -self.zoom_dir * 16.0,
+                        -6.0,
+                        340,
+                    );
+                    self.particles.spawn(
+                        ParticleKind::Dust,
+                        dust_x + if self.facing_right { 3.0 } else { -3.0 },
+                        56.0,
+                        -self.zoom_dir * 10.0,
+                        -9.0,
+                        280,
                     );
                 }
             }
         } else if !toy_took_control && self.motion == MotionMode::Perched {
             if let Some(target_rel) = self.stroll_target_rel {
+                let dt_s = dt_ms as f32 / 1000.0;
                 let span = (self.shelf.max_x - self.shelf.min_x).max(0) as f32;
                 let target_x = self.shelf.min_x as f32 + span * target_rel;
                 let diff = target_x - self.foot_x_fp;
-                let walk_speed_px = 28.0 * self.scale as f32;
-                let step_px = walk_speed_px * (dt_ms as f32 / 1000.0);
-                if diff.abs() <= step_px.max(2.0) || span < 8.0 {
+                let dist = diff.abs();
+                // Jaunty trot with gentle ease-out deceleration near arrival
+                let max_trot = 42.0 * self.scale as f32;
+                let ease = (dist / (24.0 * self.scale as f32)).clamp(0.32, 1.0);
+                let desired_vx = diff.signum() * max_trot * ease;
+                let max_dv = 300.0 * self.scale as f32 * dt_s;
+                self.vx_fp += (desired_vx - self.vx_fp).clamp(-max_dv, max_dv);
+                let step_px = self.vx_fp.abs() * dt_s;
+
+                if dist <= step_px.max(2.5) || span < 8.0 {
                     self.foot_x_fp = target_x;
+                    self.vx_fp = 0.0;
                     self.rel_x = target_rel;
                     self.stroll_target_rel = None;
                     self.dirty_place = true;
@@ -734,18 +789,20 @@ impl Engine {
                     let dur = self.rng.range_u64(5_000, 11_000);
                     self.set_action(next, now_ms, dur);
                 } else {
-                    let dir = diff.signum();
-                    self.foot_x_fp += dir * step_px;
-                    self.facing_right = dir > 0.0;
+                    self.foot_x_fp = (self.foot_x_fp + self.vx_fp * dt_s)
+                        .clamp(self.shelf.min_x as f32, self.shelf.max_x as f32);
+                    self.facing_right = diff >= 0.0;
                     if span > 1.0 {
                         self.rel_x = ((self.foot_x_fp - self.shelf.min_x as f32) / span).clamp(0.0, 1.0);
                     }
                     self.dirty_place = true;
                 }
+            } else {
+                self.vx_fp = 0.0;
             }
         }
 
-        // Step animation frame clock (snappy sprint while chasing toy, relaxed trot while strolling).
+        // Step animation frame clock (hang-time gallop for zoomies/chase, relaxed trot for stroll).
         let is_toy_running = self.is_toy_running(now_ms);
         let is_strolling = self.stroll_target_rel.is_some() && self.motion == MotionMode::Perched;
         let spec = if is_toy_running || is_strolling {
@@ -753,10 +810,11 @@ impl Engine {
         } else {
             self.pet.action(self.action).clone()
         };
-        let frame_ms = if is_toy_running {
-            85u64
+        const GALLOP_MS: [u64; 4] = [95, 115, 95, 105];
+        let frame_ms = if is_toy_running || self.action == ActionKind::Zoomin {
+            GALLOP_MS[self.frame_step % GALLOP_MS.len()]
         } else if is_strolling {
-            145u64
+            135u64
         } else {
             spec.ms.ms_for(self.frame_step) as u64
         };
