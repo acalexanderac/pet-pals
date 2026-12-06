@@ -231,6 +231,21 @@ a {
   padding-top: 6px;
 }
 
+.platform-note {
+  margin: -8px 0 0;
+  font-family: var(--mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+
+.platform-note b {
+  color: var(--mint-ink);
+}
+
+.platform-note span {
+  opacity: 0.8;
+}
+
 .hero-mascot-cell {
   padding: 28px;
   display: flex;

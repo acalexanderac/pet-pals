@@ -1,8 +1,12 @@
 # Pet Pals
 
-Ultra-lightweight open-source desktop pets for Windows (`~2.3 MB` RAM, `~415 KB` single `.exe`) + a 100% offline Web Pet Studio to turn your real pet into a pixel-art companion.
+![Pet Pals — 2.3 MB Desktop Pets & 100% Offline Pixel Studio](studio/public/og-card.png)
+
+Ultra-lightweight open-source desktop pets (`~2.3 MB` RAM, `~415 KB` single `.exe`) + a 100% offline [**Web Pet Studio**](https://acalexanderac.github.io/pet-pals/) to turn your real pet into a pixel-art companion.
 
 No Electron. No WebView. No telemetry. No background network traffic.
+
+> **Platforms:** Windows x64 is ready today ([Releases](https://github.com/acalexanderac/pet-pals/releases)). **macOS & Linux support** is aimed for next week *(before Dec 31, I promise)* — `petpal-core` is already 100% OS-independent Rust.
 
 ## Highlights
 

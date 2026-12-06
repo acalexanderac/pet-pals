@@ -81,6 +81,9 @@ app.innerHTML = `
           <a class="pill-cta outline" href="${RELEASES_URL}" target="_blank" rel="noopener noreferrer">Download Windows .exe</a>
           <a class="pill-cta outline" href="${REPO_URL}" target="_blank" rel="noopener noreferrer">★ Star on GitHub</a>
         </div>
+        <p class="platform-note">
+          <b>Windows x64 ready now</b> · macOS &amp; Linux aimed for next week <span>(before Dec 31, I promise)</span>
+        </p>
       </div>
 
       <div class="hero-mascot-cell">

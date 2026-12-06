@@ -31,11 +31,10 @@
 
 ## Next / Roadmap
 
-1. **Commit & push latest local changes** (Minimalist Brutalist Studio redesign + gallop running physics + AI handoff docs) to `main` (which auto-updates GitHub Pages) and `prerelease`.
-2. **Cut first pre-release (`v0.1.0-alpha.1`)** from `prerelease` to publish the first downloadable `pet-pals-v0.1.0-alpha.1-windows-x86_64.zip` + `SHA256SUMS.txt`.
-3. **macOS support (`crates/petpal-mac`):** Thin AppKit (`objc2-app-kit`) shell reusing 100% of `petpal-core`, zero-permission Dock/Notch default perching + opt-in Accessibility active-window perching, `macos-latest` CI build & `.app` release packaging.
-4. **Desktop polish (Phase 2):** `%LOCALAPPDATA%\PetPals\pets\` library + hot-reload (`FindFirstChangeNotificationW`), per-user HKCU `.petpal` file association, optional Studio live folder sync (`showDirectoryPicker()`).
-5. **Studio cleanup & BYO AI Mode B:** Wire `studio/src/cleaner.ts` into the opt-in BYO AI tab for bespoke sprite-sheet cleaning, and remove legacy unused ASCII rig files (`studio/src/rigs/{canvas,cat,dog}.ts`).
+1. **X launch & `v0.1.0-alpha.1` pre-release:** Published with Windows x64 zip + `SHA256SUMS.txt` and 1200×630 Open Graph / X social banner (`studio/public/og-card.png`).
+2. **macOS & Linux support (target: next week, before Dec 31):** Thin `crates/petpal-mac` AppKit (`objc2-app-kit`) shell + Linux overlay shell reusing 100% of `petpal-core`, zero-permission Dock/Notch default perching + opt-in Accessibility active-window perching, and cross-platform CI + release packaging.
+3. **Desktop polish (Phase 2):** `%LOCALAPPDATA%\PetPals\pets\` library + hot-reload (`FindFirstChangeNotificationW`), per-user HKCU `.petpal` file association, optional Studio live folder sync (`showDirectoryPicker()`).
+4. **Studio cleanup & BYO AI Mode B:** Wire `studio/src/cleaner.ts` into the opt-in BYO AI tab for bespoke sprite-sheet cleaning, and remove legacy unused ASCII rig files (`studio/src/rigs/{canvas,cat,dog}.ts`).
 
 ## Known quirks & environment notes
 
